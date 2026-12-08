@@ -48,14 +48,16 @@ function savedEntries(wrapped) {
     wrapped.version != null &&
     wrapped.version !== 1 &&
     wrapped.version !== 2 &&
-    wrapped.version !== 3
+    wrapped.version !== 3 &&
+    wrapped.version !== 4
   ) {
     throw new GrokBotGatewaySessionError(
       "UNSUPPORTED_VERSION",
       `Unsupported Grok Bot gateway descriptor version ${wrapped.version}.`,
     );
   }
-  if (wrapped.version === 2 || wrapped.version === 3) {
+  // Version 4 (Grok Bot desktop builds from 2026-12-08) keeps the version 2/3 `entries` layout.
+  if (wrapped.version === 2 || wrapped.version === 3 || wrapped.version === 4) {
     return Object.entries(wrapped.entries ?? {}).map(([id, entry]) => ({
       id,
       encrypted: entry?.encrypted,

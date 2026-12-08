@@ -4,6 +4,10 @@
 
 Fork tags are `v0.11.2-iml1s.N`. The package version stays `0.11.2`. Upstream entries follow after this section.
 
+### 0.11.2-iml1s.18
+
+- Read Grok Bot gateway descriptor version 4. Desktop builds from 2026-12-08 rewrite `gateway-descriptor.json` as version 4 with the version 2/3 `entries` layout, and every command failed closed with `Unsupported Grok Bot gateway descriptor version 4.` Other unknown versions are still rejected.
+
 ### 0.11.2-iml1s.17
 
 - Add `gbot mailbox send/read` for addressed, plain-data messages between agent harnesses. Reads support cursors, bounded waits and explicit opt-in for replies whose author the provider did not identify. See `FORK.md` for usage.
