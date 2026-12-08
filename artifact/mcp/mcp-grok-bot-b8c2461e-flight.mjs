@@ -24738,10 +24738,10 @@ var __webpack_modules__ = {
             return "";
         }
         function savedEntries(wrapped) {
-            if (wrapped.version != null && wrapped.version !== 1 && wrapped.version !== 2 && wrapped.version !== 3) {
+            if (wrapped.version != null && wrapped.version !== 1 && wrapped.version !== 2 && wrapped.version !== 3 && wrapped.version !== 4) {
                 throw new GrokBotGatewaySessionError("UNSUPPORTED_VERSION", `Unsupported Grok Bot gateway descriptor version ${wrapped.version}.`);
             }
-            if (wrapped.version === 2 || wrapped.version === 3) {
+            if (wrapped.version === 2 || wrapped.version === 3 || wrapped.version === 4) {
                 return Object.entries(wrapped.entries ?? {}).map(([id, entry])=>({
                         id,
                         encrypted: entry?.encrypted,

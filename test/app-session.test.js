@@ -192,6 +192,30 @@ test("loads a version 3 Grok Bot gateway entry", () => {
   });
 });
 
+test("loads a version 4 Grok Bot gateway entry", () => {
+  const home = writeWrappedDescriptor({
+    version: 4,
+    entries: {
+      primary: {
+        encrypted: ENCRYPTED_DESCRIPTOR,
+        savedAtMs: 1_796_713_266_758,
+      },
+    },
+  });
+
+  const session = loadGrokBotGatewaySession({
+    platform: "darwin",
+    home,
+    getKeychainPassword: () => "demo-password",
+  });
+
+  assert.deepEqual(session, {
+    gatewayUrl: "https://box.example",
+    gatewayToken: "gateway-token",
+    headers: { "x-anyrun-network-token": "route-token" },
+  });
+});
+
 test("rejects a version 3 descriptor with ambiguous entries", () => {
   const home = writeWrappedDescriptor({
     version: 3,
@@ -395,7 +419,7 @@ test("rejects a gateway entry without an encrypted payload", () => {
 
 test("rejects an unsupported gateway descriptor version", () => {
   const home = writeWrappedDescriptor({
-    version: 4,
+    version: 5,
     encrypted: ENCRYPTED_DESCRIPTOR,
   });
 
@@ -408,7 +432,7 @@ test("rejects an unsupported gateway descriptor version", () => {
     (error) => {
       assert.equal(error.name, "GrokBotGatewaySessionError");
       assert.equal(error.code, "UNSUPPORTED_VERSION");
-      assert.match(error.message, /unsupported .*gateway descriptor version 4/i);
+      assert.match(error.message, /unsupported .*gateway descriptor version 5/i);
       return true;
     },
   );
