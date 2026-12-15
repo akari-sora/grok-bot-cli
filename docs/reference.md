@@ -43,7 +43,9 @@ gbot bots template Researcher
 gbot bots template Researcher --status
 gbot bots template Researcher --show
 gbot bots template Researcher --publish
+gbot groups list
 gbot groups create --name Launch --member Researcher --description "Ship together"
+gbot groups get Launch
 gbot groups add Launch Writer
 gbot groups members Launch
 gbot groups remove Launch Writer
@@ -65,6 +67,8 @@ gbot reconcile Researcher --nonce "<clientNonce>"
 gbot approvals list Researcher
 gbot approvals respond --target Researcher --entry-id "<entryId>" --request-id "<requestId>" --decision decline
 gbot history Researcher --search timeout
+gbot mailbox send Researcher --from alpha --to beta --topic work "Status request" --json
+gbot mailbox read Researcher --recipient beta --topic work --wait 30 --json
 
 # Move a bot (migration.md)
 gbot migrate
@@ -86,6 +90,8 @@ gbot wear pair 192.168.1.23:40123
 ```
 
 `update` fields: `--name`, `--description` (the app's Instructions field), `--title`, `--avatar-shape`, `--avatar-color`, `--notify on|off`, `--hidden on|off`. `gbot skills` manages the one skill library every bot of the login shares; `remove` takes an id or exact name and refuses team, plugin and routine entries. `--normalized` needs `--json` and returns `{ target, messages: [{ id, role, text }] }`; a bot reply often has `role: "unknown"`, which is still a reply. `send --stdin`, `thread --after` and `bots template` in full: [FORK.md](../FORK.md#fork-commands).
+
+`gbot mailbox` passes addressed plain-text packets between two agent harnesses through one bot conversation: `send` posts a packet, `read` returns the packets for `--recipient` and a cursor for the next read (`--after`), waiting up to `--wait` seconds (60 at most). It routes messages and does not authenticate them. The packet format, what a read accepts and the limits: [FORK.md](../FORK.md#mailbox-packets-between-harnesses).
 
 `gbot usage` reads a login's Grok Bot usage for this week as the app does (`aiserver.v1.DashboardService/GetSandUsageStatus`, a read; it does not wake the box): the percent of the included usage used, when it resets (local time), the plan, and whether on-demand usage is available to the login. `--json` gives `{ account, usagePercent, periodStart, resetsAt, hasAvailableUsage, plan, planLabel, unified, onDemandEligible }`. At 80% or more, or with no included usage left, it adds `Moving bots elsewhere: gbot migrate (docs/migration.md).`
 
@@ -217,11 +223,13 @@ gbot codex send THREAD_ID "Grok here: the build is green, please continue."
 gbot codex send --model gpt-6-astra --effort high THREAD_ID "Review this change"
 gbot codex new --cwd ~/project --model gpt-6-astra --effort high "Start here"
 gbot codex wait THREAD_ID TURN_ID --timeout-ms 1800000
+gbot codex watch --timeout-ms 1000 --max-events 20 THREAD_ID --json
 ```
 
 - `send` resumes the thread, starts a turn, prints the turn id and returns; Codex keeps working after gbot disconnects. Options go before the thread id. Every command accepts `--json`.
 - `list-threads` lists newest activity first across every model provider (`--sort updated|created|recency`, `--order asc|desc`). `--query` matches name, title, preview or an id prefix across every page; `--active-within 7d`, `--since`, `--cwd`, `--model-provider`, `--source-kind` and `--archived` filter; `--cursor` takes the previous `nextCursor`. The `codex_threads` MCP tool takes the same fields.
 - `new` starts a thread in `--cwd` with an optional model, effort and first message, also on daemons that write no rollout before the first turn. `--expected-cwd` guards the directory.
+- `watch` is a diagnostic: it observes one thread's events until `--timeout-ms` (default 30000, at most 600000) or `--max-events` (default 100, at most 500), then returns. It never interrupts the turn and never answers an approval; it exits 0 when it stopped at the timeout or the event limit.
 - Busy threads: only `idle` and `notLoaded` threads start a turn. An `active` thread is refused with `reason: "busy"` unless you pass `--when-busy queue` (needs `GROK_BOT_CODEX_EXPERIMENTAL=1`; `gbot codex queue THREAD_ID` shows what waits) or `--when-busy steer` with `--expected-turn-id`. `systemError` is `reason: "thread-error"`, usually an unhealthy daemon. Decision record: [codex-busy-threads.md](codex-busy-threads.md).
 - Receipts: `delivery` is `accepted` (turn started), `queued`, `rejected` (nothing was sent; `reason` says why), or `unknown` (look for `messageId` in the thread before resending). A failed turn also says why.
 - Every send carries `messageId`, `correlationId`, optional `replyTo` and `hop`. Sends at `hop >= GROK_BOT_MAX_HOPS` (default 4) are refused, which stops two agents from acknowledging each other forever. `GROK_BOT_CODEX_THREADS=id,id` limits sends to approved threads.
@@ -244,13 +252,14 @@ The shim is a `CODEX_CLI_PATH` wrapper that turns Desktop's `codex … app-serve
 osascript -e 'tell application "ChatGPT" to quit' \
   && open -a /Applications/ChatGPT.app --args --remote-debugging-port=9222
 gbot chatgpt-desktop status
+gbot chatgpt-desktop hosts
 gbot chatgpt-desktop threads --limit 20
 gbot chatgpt-desktop search "launch"
 gbot chatgpt-desktop read THREAD_ID --full --limit 200
 gbot chatgpt-desktop send --project Launch "hello"
 ```
 
-`gbot chatgpt-desktop` drives Desktop over local CDP (`127.0.0.1` only). List, search and read prefer the Codex app-server; send, new chats and waits use CDP. Results report `backend: "cdp" | "app-server"`. Details: [chatgpt-desktop-cdp.md](chatgpt-desktop-cdp.md).
+`gbot chatgpt-desktop` drives Desktop over local CDP (`127.0.0.1` only). List, search and read prefer the Codex app-server; send, new chats and waits use CDP. `hosts` lists the host ids and model providers that `--host` and `--model-provider` accept. Results report `backend: "cdp" | "app-server"`. Details: [chatgpt-desktop-cdp.md](chatgpt-desktop-cdp.md).
 
 ### MCP tools
 

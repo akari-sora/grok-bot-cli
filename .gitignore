@@ -17,3 +17,6 @@ tmp-agents/
 /.omc/
 /.octo-continue.md
 .omc/
+
+# Personal Claude Code notes stay on the machine that wrote them and are not part of the shipped source snapshot.
+CLAUDE.local.md
