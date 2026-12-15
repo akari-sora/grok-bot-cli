@@ -30,6 +30,7 @@
 - **這週用量**（`gbot usage`）：一個登入這週已用掉多少內含的 Grok Bot 用量、何時重置、什麼方案，讀法跟 App 相同（只讀）。用到 80% 以上時會指向 `gbot migrate`。[參考](docs/reference.zh-TW.md#命令總覽)
 - **喚醒睡眠中的雲端電腦**：呼叫遇到 `BOX_ASLEEP` 時自動喚醒並重試一次；也有 `gbot wake` 與 `gbot wake --check`。[FORK.zh-TW.md](FORK.zh-TW.md#喚醒睡眠中的雲端電腦gbot-wake)
 - **給腳本用的送訊與讀取**：`send --stdin`（UTF-8 原樣送出，不出現在行程參數裡）、`--json thread --normalized`、`thread --after`，以及送達狀態不明時用的 `gbot reconcile`。[FORK.zh-TW.md](FORK.zh-TW.md#fork-命令)
+- **跨工具信箱封包**（`gbot mailbox send`／`read`）：兩個 agent 工具透過同一個 bot 對話互傳有收件人的純文字封包，讀取時用游標接續。它只負責路由，不驗證身分。[FORK.zh-TW.md](FORK.zh-TW.md#跨工具信箱封包)
 - **Wear OS 手錶**：`gbot wear pair` 把一個登入的 gateway session 送到同一個 Wi-Fi 上的 [Grok Bot Wear](https://gitlab.com/aa22396584/grok-bot-wear) 手錶 App。[FORK.zh-TW.md](FORK.zh-TW.md#配對-wear-os-手錶gbot-wear-pair)
 - **Windows 與 Linux**：兩個平台都在 GitLab CI 跑單元測試、Windows checkout 維持 LF、從 `desktop-status.json` 或 Windows 登錄檔讀 App 版本，另有 PowerShell 還原腳本。[FORK.zh-TW.md](FORK.zh-TW.md#平台)
 - **上游 0.11.3–0.12.5 的修正**（cherry-pick，保留原作者）。[清單](docs/reference.zh-TW.md#這個-fork-採用的上游修正) · [CHANGELOG.md](CHANGELOG.md)

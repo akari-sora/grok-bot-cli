@@ -43,7 +43,9 @@ gbot bots template Researcher
 gbot bots template Researcher --status
 gbot bots template Researcher --show
 gbot bots template Researcher --publish
+gbot groups list
 gbot groups create --name Launch --member Researcher --description "Ship together"
+gbot groups get Launch
 gbot groups add Launch Writer
 gbot groups members Launch
 gbot groups remove Launch Writer
@@ -65,6 +67,8 @@ gbot reconcile Researcher --nonce "<clientNonce>"
 gbot approvals list Researcher
 gbot approvals respond --target Researcher --entry-id "<entryId>" --request-id "<requestId>" --decision decline
 gbot history Researcher --search timeout
+gbot mailbox send Researcher --from alpha --to beta --topic work "Status request" --json
+gbot mailbox read Researcher --recipient beta --topic work --wait 30 --json
 
 # 搬 bot（migration.zh-TW.md）
 gbot migrate
@@ -86,6 +90,8 @@ gbot wear pair 192.168.1.23:40123
 ```
 
 `update` 欄位：`--name`、`--description`（App 的 Instructions 欄）、`--title`、`--avatar-shape`、`--avatar-color`、`--notify on|off`、`--hidden on|off`。`gbot skills` 管理這個登入所有 bot 共用的同一個 Skills 庫；`remove` 接受 id 或完整名稱，團隊、plugin 與排程來源的項目會被拒絕。`--normalized` 必須搭配 `--json`，回傳 `{ target, messages: [{ id, role, text }] }`；bot 的回覆常常是 `role: "unknown"`，那仍然是回覆。`send --stdin`、`thread --after` 與 `bots template` 的完整說明見 [FORK.zh-TW.md](../FORK.zh-TW.md#fork-命令)。
+
+`gbot mailbox` 讓兩個 agent 工具透過同一個 bot 對話互傳有收件人的純文字封包：`send` 送出一個封包，`read` 回傳給 `--recipient` 的封包和下次讀取用的游標（`--after`），最多等 `--wait` 秒（上限 60）。它只負責路由，不驗證身分。封包格式、讀取時接受哪些訊息與各項上限見 [FORK.zh-TW.md](../FORK.zh-TW.md#跨工具信箱封包)。
 
 `gbot usage` 跟 App 一樣讀取一個登入這週的 Grok Bot 用量（`aiserver.v1.DashboardService/GetSandUsageStatus`，只讀，不會喚醒雲端電腦）：內含用量已用的百分比、何時重置（本地時間）、方案，以及這個登入是否符合 on-demand 用量資格。`--json` 回傳 `{ account, usagePercent, periodStart, resetsAt, hasAvailableUsage, plan, planLabel, unified, onDemandEligible }`。用到 80% 以上，或內含用量已用完時，會多印一行 `Moving bots elsewhere: gbot migrate (docs/migration.md).`
 
