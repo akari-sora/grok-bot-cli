@@ -4,6 +4,12 @@
 
 Fork tags are `v0.11.2-iml1s.N`. The package version stays `0.11.2`. Upstream entries follow after this section.
 
+### 0.11.2-iml1s.20
+
+- Read again after the box was replaced. The desktop app's descriptor keeps the address of the box as it was when the app last wrote it; once that box was replaced, the proxy answered every gateway call with an empty 404 (`x-anyrun-failure-reason: pod_not_found`), and `gbot thread` failed with `getAgentTranscriptTail failed: 404 Not Found` for every bot and group although `gbot wake --check` said RUNNING. A descriptor login now asks for the current box and retries once, as it already did on a 401, and keeps the new address for the rest of the process, so the relay and the MCP server ask once. A saved login rebuilds its session, as it already did on a 401. If the box still cannot be reached, a thread read falls back to the backend. With `GBOT_AUTO_WAKE=0` a descriptor login is not refreshed.
+- Send the box's port token. EnsureSandBox now names it `gatewayPortToken`; gbot ignored it, so a session gbot built itself was answered `404 The request could not be routed` by a running box. It goes out as `x-anyrun-port-token`, as in the desktop app. `gbot skills list` and `gbot thread --root` read from the box again.
+- `thread --root`, `skills add` and `skills remove` no longer blame Grok Bot 0.78 when the call reached no box; the error keeps the proxy's reason. An error text is cut to 300 characters after its tokens are redacted, not before.
+
 ### 0.11.2-iml1s.19
 
 - Replace a gateway token the box no longer accepts. The desktop app's descriptor keeps the token of the box as it was when the app last wrote it; after the box slept and restarted, `gbot thread` and sends failed with `401 Unauthorized` until the app was used again. A descriptor login now asks for the current token once and retries once, as saved logins already did. `GBOT_AUTO_WAKE=0` keeps the refusal.

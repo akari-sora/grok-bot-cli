@@ -127,14 +127,14 @@ Grok Bot 0.78.4（2026-11-03）把每個 bot 都放到伺服器上執行。2026-
 | `bots update`、`groups update` | `UpdateGrokBotAgent`；`--notify` 與 `--hidden` 用 `SetGrokBotAgentClientState` |
 | `bots delete`、`groups delete` | `DeleteGrokBotAgent` |
 | `approvals respond` | `ResolveGrokBotAutoReviewApproval` 或 `ResolveGrokBotLocalToolPermission`（照 App 對應，未實測） |
-| `thread`、`reconcile` 讀的尾端、relay、`approvals list`、MCP 的 thread 工具 | 先讀 box `getAgentTranscriptTail`；有 access token 且收到無法路由的 404 時改讀 `ListGrokBotTranscriptEntries` |
+| `thread`、`reconcile` 讀的尾端、relay、`approvals list`、MCP 的 thread 工具 | 先讀 box `getAgentTranscriptTail`；有 access token，且 404 表示無法路由或雲端電腦已不存在時改讀 `ListGrokBotTranscriptEntries` |
 | `migrate import`、`migrate run` 加 `--move-routines` | `SetGrokBotAgentAutomationEnabled` `{ agentId, automationId, isEnabled: false, timeZone }`，匯入驗證通過後；`isEnabled: true` 只在目的地打不開、要打開回來時用 |
 
-`thread --root` 與 `skills` 走雲端電腦 gateway；0.78 的主機對它們回 404，這時 `skills list` 改經後端讀 Skills 庫。沒有 access token 的 session（`GROK_BOT_GATEWAY_URL` 加 `GROK_BOT_GATEWAY_TOKEN`，或沒有存 access token 的 descriptor 登入）照舊走 gateway，在 0.78.x 上送訊會收到 502。`bots template` 的 RPC、名單合併、名稱比對、送達狀態與 gateway 實測紀錄見 [FORK.zh-TW.md](../FORK.zh-TW.md#grok-bot-078xbot-改在伺服器上執行)。
+`thread --root` 與 `skills` 走雲端電腦 gateway；它回 404 時，`skills list` 改經後端讀 Skills 庫。沒有 access token 的 session（`GROK_BOT_GATEWAY_URL` 加 `GROK_BOT_GATEWAY_TOKEN`，或沒有存 access token 的 descriptor 登入）照舊走 gateway，在 0.78.x 上送訊會收到 502。`bots template` 的 RPC、名單合併、名稱比對、送達狀態與 gateway 實測紀錄見 [FORK.zh-TW.md](../FORK.zh-TW.md#grok-bot-078xbot-改在伺服器上執行)。
 
 ## 送達、對帳與結束碼
 
-送出期限 15 秒、讀取 30 秒，都含讀取回應本文。不會自動重試，唯一的例外是喚醒睡眠中的雲端電腦後把同一個請求重試一次；重新導向會被拒絕。送出結果的 `delivery` 是 `accepted`（後端確認收到；沒有 access token 的 session 則是 gateway 確認）、`rejected`，或 `unknown`（逾時、網路失敗、HTTP 408 或 5xx，或沒有確認）。`unknown` 不要重送，改跑 `gbot reconcile <bot> --nonce <clientNonce>`：它先問後端的送出狀態，再到最後 200 筆 transcript 找那個 nonce，永遠不會重送。結果是 `delivered`、`rejected`（附 `rejectionCode`）、`pending`（可能還會送達，不要重送）或 `not-found-in-tail`。
+送出期限 15 秒、讀取 30 秒，都含讀取回應本文。不會自動重試，例外是回答已說明請求沒有送到 bot 的時候：喚醒睡眠中的雲端電腦之後，以及 session 被拒絕或它的雲端電腦已不存在而換成目前的 session 之後；重新導向會被拒絕。送出結果的 `delivery` 是 `accepted`（後端確認收到；沒有 access token 的 session 則是 gateway 確認）、`rejected`，或 `unknown`（逾時、網路失敗、HTTP 408 或 5xx，或沒有確認）。`unknown` 不要重送，改跑 `gbot reconcile <bot> --nonce <clientNonce>`：它先問後端的送出狀態，再到最後 200 筆 transcript 找那個 nonce，永遠不會重送。結果是 `delivered`、`rejected`（附 `rejectionCode`）、`pending`（可能還會送達，不要重送）或 `not-found-in-tail`。
 
 | 命令 | 結束碼 |
 | --- | --- |
