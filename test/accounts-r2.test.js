@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { grokBotGatewayDescriptorPath, loadGrokBotGatewaySelection } from "../src/core/app-session.js";
 import { outcomeFromError } from "../src/core/codex/contract.js";
-import { connectGateway, getTranscriptTail, hasBackend, listSkills, resolveRef, sendPrompt } from "../src/core/gateway.js";
+import { addSkill, connectGateway, getThread, getTranscriptTail, hasBackend, listSkills, resolveRef, sendPrompt } from "../src/core/gateway.js";
 import {
   importAccountConfig,
   readGbotConfig,
@@ -964,6 +964,117 @@ test("an ordinary transcript read refreshes a stale saved-login gateway before b
   });
   assert.equal(ensured, 2);
   assert.equal(tails, 2);
+});
+
+// The box named by the app's descriptor (or by an earlier EnsureSandBox) is gone, and the box that runs now routes only
+// calls with the port token. `hosts` lists the gateway and EnsureSandBox calls in order.
+function replacedBoxApi(t, { oldAnswer, currentAnswer, ensure, tailRows = [] } = {}) {
+  const hosts = [];
+  const gone = () => new Response("", { status: 404, headers: { "x-anyrun-failure-reason": "pod_not_found" } });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const target = String(url);
+    if (target.endsWith("/EnsureSandBox")) {
+      hosts.push("ensure");
+      return ensure ? ensure(hosts.filter((h) => h === "ensure").length) : json({ runState: "SAND_BOX_RUN_STATE_RUNNING", gatewayUrl: "http://127.0.0.1:1452", gatewayToken: "current-token", gatewayPortToken: "current-port" });
+    }
+    if (target.endsWith("/GetGrokBotRuntimeCapabilities")) return json(CAPS_ON);
+    if (target.endsWith("/ListGrokBotAgents")) return json(SERVER_ROSTER);
+    if (target.endsWith("/ListGrokBotTranscriptEntries")) {
+      hosts.push("backend tail");
+      return json({ entries: tailRows });
+    }
+    const method = target.split("/api/")[1];
+    if (target.startsWith("http://127.0.0.1:1451/")) {
+      hosts.push("old " + method);
+      return oldAnswer ? oldAnswer() : gone();
+    }
+    hosts.push("current " + method);
+    if (currentAnswer) return currentAnswer(gone);
+    if (init.headers["x-anyrun-port-token"] !== "current-port") return new Response("The request could not be routed", { status: 404, headers: { "content-type": "text/plain" } });
+    return json(method === "listAgents" ? { agents: [] } : { entries: [{ id: "current-entry", role: "user", content: "Synthetic" }] });
+  });
+  return hosts;
+}
+
+function descriptorHome(sub, token = "descriptor-token") {
+  const scope = scopeFor(sub);
+  return homeWith({
+    descriptor: {
+      version: 4,
+      entries: { [scope]: { ...sealedDescriptor({ baseUrl: "http://127.0.0.1:1451", token, headers: { "x-anyrun-port-token": "old-port" }, name: "Desk" }, process.platform), savedAtMs: 1 } },
+    },
+    secrets: accountsDoc({ [scope]: savedEntry(jwt(sub), "desk@example.com") }, scope),
+  }, process.platform);
+}
+
+const cbcOnly = { skip: process.platform === "win32" ? "CBC fixture; Windows DPAPI is covered in app-session.test.js" : false };
+const keychain = { GBOT_TEST_KEYCHAIN_PASSWORD: "demo-password" };
+const backendRow = { seq: "5", entryId: "backend-entry", body: Buffer.from(JSON.stringify({ id: "backend-entry", role: "user", content: "Synthetic" })).toString("base64") };
+
+test("a descriptor login whose box was replaced reads the thread from the current box, and later connects keep it", cbcOnly, async (t) => {
+  const hosts = replacedBoxApi(t);
+  await withEnv(gatewayEnv(descriptorHome("user_synthetic_replaced"), keychain), async () => {
+    const out = await getTranscriptTail(await connectGateway(), "bot-1");
+    assert.equal(out.transcript.entries[0].id, "current-entry");
+    // The roster's box read does not refresh; the tail does, once.
+    assert.deepEqual(hosts, ["old listAgents", "old getAgentTranscriptTail", "ensure", "current getAgentTranscriptTail"]);
+    hosts.length = 0;
+    // The relay and the MCP server connect again for every read: they must not find the box gone each time.
+    await getTranscriptTail(await connectGateway(), "bot-1");
+    assert.deepEqual(hosts, ["current listAgents", "current getAgentTranscriptTail"]);
+  });
+});
+
+test("a descriptor the app has rewritten is used instead of the remembered box", cbcOnly, async (t) => {
+  const hosts = replacedBoxApi(t);
+  const sub = "user_synthetic_replaced_rewrite";
+  const home = descriptorHome(sub);
+  await withEnv(gatewayEnv(home, keychain), async () => {
+    await getTranscriptTail(await connectGateway(), "bot-1");
+    const path = grokBotGatewayDescriptorPath(home, process.platform, {});
+    writeFileSync(path, JSON.stringify({
+      version: 4,
+      entries: { [scopeFor(sub)]: { ...sealedDescriptor({ baseUrl: "http://127.0.0.1:1452", token: "rewritten-token", headers: { "x-anyrun-port-token": "current-port" }, name: "Desk" }, process.platform), savedAtMs: 2 } },
+    }));
+    hosts.length = 0;
+    const session = await connectGateway();
+    assert.equal(session.gatewayToken, "rewritten-token");
+    await getTranscriptTail(session, "bot-1");
+    assert.equal(hosts.includes("ensure"), false);
+  });
+});
+
+test("a descriptor login on an unroutable address is refreshed too", cbcOnly, async (t) => {
+  const hosts = replacedBoxApi(t, { oldAnswer: () => new Response("The request could not be routed", { status: 404, headers: { "content-type": "text/plain" } }) });
+  await withEnv(gatewayEnv(descriptorHome("user_synthetic_unroutable"), keychain), async () => {
+    assert.equal((await getTranscriptTail(await connectGateway(), "bot-1")).transcript.entries[0].id, "current-entry");
+  });
+  assert.equal(hosts.filter((h) => h === "ensure").length, 1);
+});
+
+for (const [label, extra, ensures] of [["the refresh fails", {}, 1], ["GBOT_AUTO_WAKE=0", { GBOT_AUTO_WAKE: "0" }, 0]]) {
+  test("a thread on a replaced box is read through the backend when " + label, cbcOnly, async (t) => {
+    const hosts = replacedBoxApi(t, { ensure: () => new Response("down", { status: 500 }), tailRows: [backendRow] });
+    await withEnv(gatewayEnv(descriptorHome("user_synthetic_replaced_" + ensures), { ...keychain, ...extra }), async () => {
+      const session = await connectGateway();
+      assert.equal((await getTranscriptTail(session, "bot-1")).transcript.entries[0].id, "backend-entry");
+      assert.equal(hosts.filter((h) => h === "ensure").length, ensures);
+      assert.equal(hosts.at(-1), "backend tail");
+      // A box that is gone says nothing about the method: the error names the proxy's reason, not "Grok Bot 0.78".
+      await assert.rejects(getThread(session, "bot-1", "root"), (error) => error.failureReason === "pod_not_found" && error.code !== "THREAD_ROOT_UNAVAILABLE");
+      await assert.rejects(addSkill(session, "---\nname: x\n---\nbody"), (error) => error.failureReason === "pod_not_found" && error.code !== "LIBRARY_EDIT_UNAVAILABLE");
+    });
+  });
+}
+
+test("a saved login whose box was replaced is rebuilt once", async (t) => {
+  const box = (port, token) => json({ runState: "SAND_BOX_RUN_STATE_RUNNING", gatewayUrl: "http://127.0.0.1:" + port, gatewayToken: token, gatewayPortToken: "current-port" });
+  const hosts = replacedBoxApi(t, { ensure: (n) => (n === 1 ? box(1451, "old-token") : box(1452, "current-token")) });
+  await withEnv(gatewayEnv(savedLoginHome("user_synthetic_saved_replaced", "saved-replaced@example.com")), async () => {
+    assert.equal((await getTranscriptTail(await connectGateway(), "bot-1")).transcript.entries[0].id, "current-entry");
+  });
+  assert.equal(hosts.filter((h) => h === "ensure").length, 2, "the first description and one rebuild");
+  assert.equal(hosts.at(-1), "current getAgentTranscriptTail");
 });
 
 test("a saved-login receipt routing failure falls back once without rebuilding or waking the box", async (t) => {
