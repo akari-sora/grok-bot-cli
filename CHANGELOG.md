@@ -4,6 +4,11 @@
 
 Fork tags are `v0.11.2-iml1s.N`. The package version stays `0.11.2`. Upstream entries follow after this section.
 
+### 0.11.2-iml1s.19
+
+- Replace a gateway token the box no longer accepts. The desktop app's descriptor keeps the token of the box as it was when the app last wrote it; after the box slept and restarted, `gbot thread` and sends failed with `401 Unauthorized` until the app was used again. A descriptor login now asks for the current token once and retries once, as saved logins already did. `GBOT_AUTO_WAKE=0` keeps the refusal.
+- Every CLI command is in `docs/reference.md`, and a test keeps it that way.
+
 ### 0.11.2-iml1s.18
 
 - Read Grok Bot gateway descriptor version 4. Desktop builds from 2026-12-08 rewrite `gateway-descriptor.json` as version 4 with the version 2/3 `entries` layout, and every command failed closed with `Unsupported Grok Bot gateway descriptor version 4.` Other unknown versions are still rejected.

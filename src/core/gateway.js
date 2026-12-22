@@ -849,6 +849,29 @@ async function gatewayCall(session, method, body = {}, options = {}) {
       rememberSession(session);
       return await gatewayCall(session, method, body, { ...options, refreshedSession: true });
     }
+    if (
+      !options.refreshedSession
+      && options.allowWake !== false
+      && error instanceof GatewayError
+      && error.kind === "auth"
+      && !savedLoginSessions.has(session)
+      && canAutoWake(session)
+    ) {
+      // The app's descriptor keeps the gateway token of the box as it was when the app last wrote it. A box that slept
+      // and came back has another one, and every call was refused with 401 until the app was used again. The gateway
+      // refused this call, so asking once more with the current token cannot deliver a prompt twice.
+      let current;
+      try {
+        current = await wakeShared(session.accountScope, options.signal);
+      } catch (refreshError) {
+        if (options.signal?.aborted) throw cancelledSubmission();
+        if (error.cause === undefined && refreshError instanceof Error) error.cause = refreshError;
+        throw error;
+      }
+      applySandbox(session, current);
+      // One retry in all: wakeShared has already brought the box up, so a 417 now is an answer, not a reason to wake again.
+      return await gatewayCall(session, method, body, { ...options, refreshedSession: true, allowWake: false });
+    }
     if (!canRetryAsleep(method, error, session, options)) throw error;
     let sandbox;
     try {
