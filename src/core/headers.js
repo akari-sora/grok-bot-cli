@@ -24,6 +24,12 @@ export function headersFromEnsureSandbox(body) {
   const mapped = normalizeHeaderMap(body.gatewayHeaders || body.gateway_headers);
   if (Object.keys(mapped).length) return mapped;
   const token = body.anyrunNetworkToken || body.anyrun_network_token || body.networkToken;
+  // The app's rule (desktop 1.14.0): the port token routes the call, unless the answer still has a network token and
+  // no egress port token beside it. Without it the box proxy answers 404 "The request could not be routed".
+  const portToken = body.gatewayPortToken || body.gateway_port_token;
+  if (portToken && (!token || body.egressTunnelPortToken || body.egress_tunnel_port_token)) {
+    return { "x-anyrun-port-token": String(portToken) };
+  }
   return token ? { "x-anyrun-network-token": String(token) } : {};
 }
 

@@ -1523,6 +1523,20 @@ for (const [label, response] of [
   });
 }
 
+test("a tail on a box that is gone falls back to the backend; another proxy 404 does not", async (t) => {
+  const proxy404 = (reason) => () => new Response("", { status: 404, headers: { "x-anyrun-failure-reason": reason } });
+  let reason = "pod_not_found";
+  const { calls, run } = await backendSession(t, {
+    box: { getAgentTranscriptTail: () => proxy404(reason)() },
+    rpcs: { ListGrokBotTranscriptEntries: () => tailPage([tailUser, tailReply]) },
+  });
+  const out = await run((session) => getTranscriptTail(session, "General", 2));
+  assert.deepEqual(out.transcript.entries, [tailUser, tailReply]);
+  reason = "port_not_found";
+  await assert.rejects(run((session) => getTranscriptTail(session, "General", 2)), (error) => error.failureReason === "port_not_found");
+  assert.equal(rpcCalls(calls, "ListGrokBotTranscriptEntries").length, 1);
+});
+
 test("an unroutable box tail without an access token keeps its original error", async (t) => {
   const { calls, run } = await backendSession(t, {
     box: { listAgents: () => ({ agents: [{ id: "bot-1", name: "General" }] }) },

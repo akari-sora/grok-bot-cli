@@ -245,10 +245,24 @@ async function sessionFromSavedLogin(scope, signal) {
   }), { scope, token: loaded.token, expiresAt: loaded.expiresAt });
 }
 
+// The current box of a descriptor login, remembered by the exact descriptor values it replaced (memory only). The relay
+// and the MCP server read the descriptor again on every connect, and each of them would find the old box gone and
+// refresh it again. A descriptor the app has rewritten has other values, so it is used as it is.
+const refreshedBoxes = new Map();
+const descriptorKeys = new WeakMap();
+
+function useRefreshedBox(session) {
+  const key = [sessionCacheKey(session.accountScope), session.gatewayUrl, session.gatewayToken].join("\0");
+  descriptorKeys.set(session, key);
+  const sandbox = refreshedBoxes.get(key);
+  if (sandbox) applySandbox(session, sandbox);
+}
+
 // A descriptor login carries a box gateway token only. When its scope is known and the app saved an
 // access token for it, the session also gets the backend. Without one it stays gateway-only, as before.
 function withScopedBackend(session) {
   if (!session || typeof session.accountScope !== "string" || !SCOPE_RE.test(session.accountScope)) return session;
+  useRefreshedBox(session);
   try {
     const loaded = loadAppAccessToken({ scope: session.accountScope, home: homedir(), env: process.env, ...secretStoreOptions() });
     return attachBackend(session, { scope: session.accountScope, token: loaded.token, expiresAt: loaded.expiresAt });
@@ -490,7 +504,7 @@ function collectSandboxSecrets(accessToken, body) {
   add(accessToken);
   if (!body || typeof body !== "object") return secrets;
   for (const [key, value] of Object.entries(body)) {
-    if (typeof value === "string" && /token|authorization|cookie/i.test(key)) add(value);
+    if (typeof value === "string" && /token|credential|authorization|cookie/i.test(key)) add(value);
   }
   const headers = body.headers || body.gatewayHeaders || body.gateway_headers;
   if (headers && typeof headers === "object") {
@@ -641,7 +655,7 @@ export async function connectGateway({ signal, account } = {}) {
 }
 
 function redactDetail(detail, session) {
-  let text = redactSecrets(String(detail ?? "").slice(0, 300));
+  let text = redactSecrets(String(detail ?? ""));
   const secrets = [];
   if (typeof session?.gatewayToken === "string") secrets.push(session.gatewayToken);
   const headers = session?.gatewayHeaders;
@@ -653,7 +667,8 @@ function redactDetail(detail, session) {
   for (const secret of secrets) {
     if (secret.length >= 8) text = text.split(secret).join("<redacted>");
   }
-  return text;
+  // Cut last: a cut can split a token and defeat the match.
+  return text.slice(0, 300);
 }
 
 // Live gateway failures are distinct: auth, a moved box, an unknown method, and a down server.
@@ -672,6 +687,8 @@ function failureKind(status, contentType, data, failureReason) {
     && typeof data.raw === "string"
     && data.raw.includes("could not be routed")
   ) kind = "routing";
+  // The box at this address was replaced: the proxy answers for it with an empty 404 (live 2026-12-23).
+  else if (status === 404 && /^pod_not_found$/i.test(failureReason ?? "")) kind = "routing";
   // A 417 is an asleep box when the proxy says pod_hibernated, when neither the proxy nor the body names a
   // reason (the live answer always had the header), or when the failureCode says so. A 417 whose proxy
   // reason is something else stays a client failure.
@@ -817,7 +834,7 @@ function canRetryAsleep(method, error, session, options) {
   return true;
 }
 
-function staleSavedSession(error) {
+function staleSession(error) {
   return error instanceof GatewayError && (error.kind === "auth" || error.kind === "routing");
 }
 
@@ -828,7 +845,7 @@ async function gatewayCall(session, method, body = {}, options = {}) {
     if (
       !options.refreshedSession
       && savedLoginSessions.has(session)
-      && staleSavedSession(error)
+      && staleSession(error)
       // A no-wake transcript receipt has a backend read fallback. Rebuilding its
       // session can wake the box; ordinary reads still recover a stale gateway URL.
       && !(method === "getAgentTranscriptTail" && error.kind === "routing" && hasBackend(session) && options.allowWake === false)
@@ -852,14 +869,14 @@ async function gatewayCall(session, method, body = {}, options = {}) {
     if (
       !options.refreshedSession
       && options.allowWake !== false
-      && error instanceof GatewayError
-      && error.kind === "auth"
+      && staleSession(error)
       && !savedLoginSessions.has(session)
       && canAutoWake(session)
     ) {
-      // The app's descriptor keeps the gateway token of the box as it was when the app last wrote it. A box that slept
-      // and came back has another one, and every call was refused with 401 until the app was used again. The gateway
-      // refused this call, so asking once more with the current token cannot deliver a prompt twice.
+      // The app's descriptor keeps the address and gateway token of the box as it was when the app last wrote it. A box
+      // that slept and came back can have another token (401), and a replaced box another address (404), and every call
+      // failed until the app was used again. This call was refused, or reached no box, so asking once more with the
+      // current session cannot deliver a prompt twice.
       let current;
       try {
         current = await wakeShared(session.accountScope, options.signal);
@@ -869,6 +886,7 @@ async function gatewayCall(session, method, body = {}, options = {}) {
         throw error;
       }
       applySandbox(session, current);
+      if (descriptorKeys.has(session)) refreshedBoxes.set(descriptorKeys.get(session), current);
       // One retry in all: wakeShared has already brought the box up, so a 417 now is an answer, not a reason to wake again.
       return await gatewayCall(session, method, body, { ...options, refreshedSession: true, allowWake: false });
     }
@@ -1263,7 +1281,7 @@ const serverIdsOf = new WeakMap();
 
 // The box roster, read alongside the server's. It does not retry an asleep box (no 417 wake), and a
 // failure leaves the server roster on its own (GBOT_DEBUG says why). A saved login whose box answers
-// 401/403 or "could not be routed" still rebuilds its session first, and that rebuild can wake the box.
+// 401/403, "could not be routed" or pod_not_found still rebuilds its session first, and that rebuild can wake the box.
 function boxRows(session, signal) {
   return gatewayCall(session, "listAgents", {}, { signal, allowWake: false }).then(unwrapList, (error) => {
     if (signal?.aborted) throw error;
@@ -1768,9 +1786,9 @@ async function anyBotId(session) {
   return bot.id;
 }
 
-// Grok Bot 0.78 hosts: the box gateway answers 404 to the library and thread methods (checked live on
-// 2026-11-08 with the box awake). The library itself is still the box store's workflows/ folder.
-const gatewayGone = (error) => error instanceof GatewayError && error.status === 404;
+// The box answered 404 to a library or thread method (seen on 0.78 hosts). The library itself is still the box
+// store's workflows/ folder. A `routing` 404 reached no box, so it says nothing about the method.
+const boxAnswered404 = (error) => error instanceof GatewayError && error.status === 404 && error.kind !== "routing";
 const LIBRARY_EDIT_078 = "Grok Bot 0.78 no longer edits the skill library through the box gateway (it answers 404). Add or remove the skill in the Grok Bot app, or ask a bot to save it; gbot skills list still reads the library.";
 
 // Presigned, read-only box store reads through the backend (the reads gbot migrate uses).
@@ -1793,7 +1811,7 @@ export async function listSkills(session) {
   try {
     return asSkills(await gatewayCall(session, "getAgentWorkflows", { id: await anyBotId(session) }));
   } catch (error) {
-    if (!hasBackend(session) || !gatewayGone(error)) throw error;
+    if (!hasBackend(session) || !(error instanceof GatewayError) || error.status !== 404) throw error;
     debug("skills: the box gateway answered 404; reading the library from the box store");
   }
   // Only the user's library (workflows/); team-managed and plugin skills are not in the store.
@@ -1810,14 +1828,14 @@ export async function addSkill(session, markdown) {
   try {
     id = await anyBotId(session);
   } catch (error) {
-    if (gatewayGone(error)) throw new GatewayError(LIBRARY_EDIT_078, { status: 404, method: "listAgents", code: "LIBRARY_EDIT_UNAVAILABLE" });
+    if (boxAnswered404(error)) throw new GatewayError(LIBRARY_EDIT_078, { status: 404, method: "listAgents", code: "LIBRARY_EDIT_UNAVAILABLE" });
     throw error;
   }
   let data;
   try {
     data = await gatewayCall(session, "importAgentWorkflowText", { id, markdown: text });
   } catch (error) {
-    if (gatewayGone(error)) throw new GatewayError(LIBRARY_EDIT_078, { status: 404, method: "importAgentWorkflowText", code: "LIBRARY_EDIT_UNAVAILABLE" });
+    if (boxAnswered404(error)) throw new GatewayError(LIBRARY_EDIT_078, { status: 404, method: "importAgentWorkflowText", code: "LIBRARY_EDIT_UNAVAILABLE" });
     if (error instanceof GatewayError && /response too large/.test(error.message)) {
       throw new GatewayError("Grok Bot echoed a skill list too large to read; the import may still have landed. Run gbot skills list (raise GBOT_MAX_RESPONSE_BYTES if that is too large too).");
     }
@@ -1837,7 +1855,7 @@ export async function removeSkill(session, skillRef) {
     id = await anyBotId(session);
     skills = asSkills(await gatewayCall(session, "getAgentWorkflows", { id }));
   } catch (error) {
-    if (gatewayGone(error)) throw new GatewayError(LIBRARY_EDIT_078, { status: 404, method: error.method, code: "LIBRARY_EDIT_UNAVAILABLE" });
+    if (boxAnswered404(error)) throw new GatewayError(LIBRARY_EDIT_078, { status: 404, method: error.method, code: "LIBRARY_EDIT_UNAVAILABLE" });
     throw error;
   }
   const needle = String(skillRef).trim().toLowerCase();
@@ -2486,7 +2504,7 @@ export async function getThread(session, ref, rootId) {
   } catch (error) {
     // The app has no backend call that maps a root message to its thread (ListGrokBotAgentSessions has
     // no root entry), so a 0.78 host cannot answer --root.
-    if (gatewayGone(error)) {
+    if (boxAnswered404(error)) {
       throw new GatewayError("Grok Bot 0.78 does not serve threads by root message (the box gateway answers 404, and the backend has no call for it). Read the conversation with gbot thread " + JSON.stringify(rec.name) + " (add --after <cursor> for new rows).", { status: 404, method: "getAgentThread", code: "THREAD_ROOT_UNAVAILABLE" });
     }
     throw error;

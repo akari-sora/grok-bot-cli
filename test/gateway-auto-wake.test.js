@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { grokBotGatewayDescriptorPath } from "../src/core/app-session.js";
-import { createAgent, listAgents, sendPrompt, wakeSandbox } from "../src/core/gateway.js";
+import { createAgent, getTranscriptTail, listAgents, sendPrompt, wakeSandbox } from "../src/core/gateway.js";
 import { shouldSkipUnixOnlyTests } from "./helpers/win32-test.js";
 
 const SUB = "user_synthetic_auto_wake";
@@ -17,6 +17,7 @@ const TOKEN_MARK = "synthetic-wake-access-do-not-leak";
 const OLD_GATEWAY = "old-gateway-token";
 const NEW_GATEWAY = "new-gateway-token";
 const NETWORK = "synthetic-network-token";
+const PORT = "synthetic-port-value";
 
 function jwt(expSeconds, sub = SUB) {
   const part = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -214,7 +215,7 @@ test("a descriptor token the box no longer knows is replaced once, and only once
   assert.deepEqual(calls.map((call) => call.host), ["box"]);
 });
 
-test("a send refused with 401 and then 417 is sent twice at most", async (t) => {
+test("a roster read refused with 401 and then 417 is sent twice at most", async (t) => {
   const statuses = [];
   const box = await listen(async (req, res) => {
     await readBody(req);
@@ -239,6 +240,138 @@ test("a send refused with 401 and then 417 is sent twice at most", async (t) => 
     (error) => error.code === "BOX_ASLEEP" || error.status === 417);
   assert.deepEqual(statuses, [401, 417]);
   assert.equal(ensures, 1);
+});
+
+for (const [label, refuse] of [
+  ["401", (res) => { res.statusCode = 401; res.end("Unauthorized"); }],
+  ["a box that is gone", (res) => podGone(res)],
+]) {
+  test(`a prompt refused with ${label} and then 417 is posted twice at most`, async (t) => {
+    const prompts = [];
+    const box = await listen(async (req, res) => {
+      const body = await readBody(req);
+      if (req.url.endsWith("listAgents")) {
+        res.setHeader("content-type", "application/json");
+        return res.end(JSON.stringify({ agents: [{ id: "bot-1", name: "General" }] }));
+      }
+      prompts.push(body.clientNonce);
+      return prompts.length === 1 ? refuse(res) : asleep(res);
+    });
+    let ensures = 0;
+    const backend = await listen(async (req, res) => {
+      await readBody(req);
+      ensures += 1;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(runningBody(origin(box))));
+    });
+    t.after(() => Promise.all([box, backend].map((server) => new Promise((resolve) => server.close(resolve)))));
+    const home = writeLogin(jwt(Math.floor(Date.now() / 1000) + 3600));
+    await assert.rejects(withEnv(envFor(home, backend), () => sendPrompt(session(origin(box)), "bot-1", "hi", { clientNonce: "nonce-twice" })),
+      (error) => error.code === "BOX_ASLEEP" && error.delivery === "rejected");
+    assert.deepEqual(prompts, ["nonce-twice", "nonce-twice"]);
+    assert.equal(ensures, 1);
+  });
+}
+
+// Live 2026-12-23: the app's descriptor named a box that had been replaced. The proxy answered every method
+// with this 404 (no body, no content type), while EnsureSandBox said RUNNING at another address.
+const podGone = (res, reason = "pod_not_found") => {
+  res.statusCode = 404;
+  res.setHeader("x-anyrun-error-source", "anyrun-proxy");
+  res.setHeader("x-anyrun-failure-reason", reason);
+  res.end();
+};
+
+// The replaced box, the box that runs now (it routes only calls that carry the port token), and the backend.
+async function replacedBox(t, { current } = {}) {
+  const calls = [];
+  const old = await listen(async (req, res) => {
+    calls.push({ host: "old", url: req.url, body: await readBody(req) });
+    podGone(res);
+  });
+  const box = await listen(async (req, res) => {
+    calls.push({ host: "box", url: req.url, body: await readBody(req) });
+    if (current) return current(res);
+    if (req.headers["x-anyrun-port-token"] !== PORT || req.headers.authorization !== `Bearer ${NEW_GATEWAY}`) {
+      res.statusCode = 404;
+      res.setHeader("content-type", "text/plain");
+      return res.end("The request could not be routed");
+    }
+    res.setHeader("content-type", "application/json");
+    if (req.url.endsWith("listAgents")) return res.end(JSON.stringify({ agents: [{ id: "bot-1", name: "General" }] }));
+    if (req.url.endsWith("getAgentTranscriptTail")) return res.end(JSON.stringify({ entries: [{ id: "e1", role: "user", content: "Synthetic" }] }));
+    return res.end(JSON.stringify({ messageId: "m-1" }));
+  });
+  const backend = await listen(async (req, res) => {
+    calls.push({ host: "backend", url: req.url, body: await readBody(req) });
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ runState: "SAND_BOX_RUN_STATE_RUNNING", gatewayUrl: origin(box), gatewayToken: NEW_GATEWAY, gatewayPortToken: PORT }));
+  });
+  t.after(() => Promise.all([old, box, backend].map((server) => new Promise((resolve) => server.close(resolve)))));
+  const home = writeLogin(jwt(Math.floor(Date.now() / 1000) + 3600));
+  return { calls, old: origin(old), env: envFor(home, backend), hosts: () => calls.map((call) => call.host) };
+}
+
+test("a descriptor that names a replaced box is refreshed once, and the read runs on the current box", async (t) => {
+  const { old, env, hosts } = await replacedBox(t);
+  const stale = session(old);
+  const out = await withEnv(env, () => getTranscriptTail(stale, "bot-1", 2));
+  assert.deepEqual(out.transcript.entries.map((entry) => entry.id), ["e1"]);
+  // The roster read finds the box gone and refreshes the session; the tail then goes straight to the current box.
+  assert.deepEqual(hosts(), ["old", "backend", "box", "box"]);
+  assert.equal(stale.gatewayHeaders["x-anyrun-port-token"], PORT);
+});
+
+test("a send to a replaced box is sent again once, with the same nonce", async (t) => {
+  const { calls, old, env } = await replacedBox(t);
+  const stale = session(old);
+  // The box is replaced between the roster read and the send.
+  const roster = createServer(async (req, res) => {
+    const body = await readBody(req);
+    calls.push({ host: "old", url: req.url, body });
+    if (!req.url.endsWith("listAgents")) return podGone(res);
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ agents: [{ id: "bot-1", name: "General" }] }));
+  });
+  roster.listen(0, "127.0.0.1");
+  await once(roster, "listening");
+  t.after(() => new Promise((resolve) => roster.close(resolve)));
+  stale.gatewayUrl = origin(roster);
+  const out = await withEnv(env, () => sendPrompt(stale, "bot-1", "hi", { clientNonce: "nonce-moved" }));
+  assert.equal(out.delivery, "accepted");
+  const sends = calls.filter((call) => call.url === "/api/sendPrompt");
+  assert.deepEqual(sends.map((call) => [call.host, call.body.clientNonce]), [["old", "nonce-moved"], ["box", "nonce-moved"]]);
+});
+
+test("a box that is still gone after the refresh is not asked a third time", async (t) => {
+  const { old, env, hosts } = await replacedBox(t, { current: podGone });
+  await assert.rejects(withEnv(env, () => listAgents(session(old))), (error) => {
+    assert.equal(error.status, 404);
+    assert.equal(error.kind, "routing");
+    assert.equal(error.failureReason, "pod_not_found");
+    return true;
+  });
+  assert.deepEqual(hosts(), ["old", "backend", "box"]);
+});
+
+test("GBOT_AUTO_WAKE=0 leaves a replaced box as the answer", async (t) => {
+  const { old, env, hosts } = await replacedBox(t);
+  await assert.rejects(withEnv({ ...env, GBOT_AUTO_WAKE: "0" }, () => listAgents(session(old))), (error) => error.failureReason === "pod_not_found");
+  assert.deepEqual(hosts(), ["old"]);
+});
+
+test("an error after the refresh does not show the port token", async (t) => {
+  const { old, env } = await replacedBox(t, {
+    current: (res) => {
+      res.statusCode = 500;
+      res.end("refused " + PORT + " for " + NEW_GATEWAY);
+    },
+  });
+  await assert.rejects(withEnv(env, () => listAgents(session(old))), (error) => {
+    assert.match(error.message, /refused <redacted> for <redacted>/);
+    assert.equal(JSON.stringify({ ...error, message: error.message }).includes(PORT), false);
+    return true;
+  });
 });
 
 test("STARTING then RUNNING is polled with wake false about every 3 seconds", async (t) => {

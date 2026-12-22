@@ -26032,8 +26032,21 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 expiresAt: loaded.expiresAt
             });
         }
+        const refreshedBoxes = new Map();
+        const descriptorKeys = new WeakMap();
+        function useRefreshedBox(session) {
+            const key = [
+                sessionCacheKey(session.accountScope),
+                session.gatewayUrl,
+                session.gatewayToken
+            ].join("\0");
+            descriptorKeys.set(session, key);
+            const sandbox = refreshedBoxes.get(key);
+            if (sandbox) applySandbox(session, sandbox);
+        }
         function withScopedBackend(session) {
             if (!session || typeof session.accountScope !== "string" || !SCOPE_RE.test(session.accountScope)) return session;
+            useRefreshedBox(session);
             try {
                 const loaded = (0, _app_auth_js__rspack_import_2.zM)({
                     scope: session.accountScope,
@@ -26275,7 +26288,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             add(accessToken);
             if (!body || typeof body !== "object") return secrets;
             for (const [key, value] of Object.entries(body)){
-                if (typeof value === "string" && /token|authorization|cookie/i.test(key)) add(value);
+                if (typeof value === "string" && /token|credential|authorization|cookie/i.test(key)) add(value);
             }
             const headers = body.headers || body.gatewayHeaders || body.gateway_headers;
             if (headers && typeof headers === "object") {
@@ -26417,7 +26430,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             });
         }
         function redactDetail(detail, session) {
-            let text = (0, _url_policy_js__rspack_import_8.fp)(String(detail ?? "").slice(0, 300));
+            let text = (0, _url_policy_js__rspack_import_8.fp)(String(detail ?? ""));
             const secrets = [];
             if (typeof session?.gatewayToken === "string") secrets.push(session.gatewayToken);
             const headers = session?.gatewayHeaders;
@@ -26429,7 +26442,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             for (const secret of secrets){
                 if (secret.length >= 8) text = text.split(secret).join("<redacted>");
             }
-            return text;
+            return text.slice(0, 300);
         }
         function failureKind(status, contentType, data, failureReason) {
             const failureCode = data && typeof data.failureCode === "string" && data.failureCode ? data.failureCode : undefined;
@@ -26438,6 +26451,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (failureCode === "gateway/unknown-method") kind = "unsupported";
             else if (status === 401 || status === 403) kind = "auth";
             else if (status === 404 && type.includes("text/plain") && data && typeof data.raw === "string" && data.raw.includes("could not be routed")) kind = "routing";
+            else if (status === 404 && /^pod_not_found$/i.test(failureReason ?? "")) kind = "routing";
             else if (status === 417 && (/^pod_hibernated$/i.test(failureReason ?? "") || !failureReason && !failureCode || /sleep|hibernat/i.test(failureCode ?? ""))) kind = "asleep";
             else if (status >= 500) kind = "server";
             else if (status >= 400 && status < 500) kind = "client";
@@ -26589,14 +26603,14 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (!BARE_417_WAKE_METHODS.has(method) && !sleepEvidence(error)) return false;
             return true;
         }
-        function staleSavedSession(error) {
+        function staleSession(error) {
             return error instanceof GatewayError && (error.kind === "auth" || error.kind === "routing");
         }
         async function gatewayCall(session, method, body = {}, options = {}) {
             try {
                 return await performGatewayCall(session, method, body, options);
             } catch (error) {
-                if (!options.refreshedSession && savedLoginSessions.has(session) && staleSavedSession(error) && !(method === "getAgentTranscriptTail" && error.kind === "routing" && hasBackend(session) && options.allowWake === false)) {
+                if (!options.refreshedSession && savedLoginSessions.has(session) && staleSession(error) && !(method === "getAgentTranscriptTail" && error.kind === "routing" && hasBackend(session) && options.allowWake === false)) {
                     forgetSession(session.accountScope);
                     let fresh;
                     try {
@@ -26614,7 +26628,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                         refreshedSession: true
                     });
                 }
-                if (!options.refreshedSession && options.allowWake !== false && error instanceof GatewayError && error.kind === "auth" && !savedLoginSessions.has(session) && canAutoWake(session)) {
+                if (!options.refreshedSession && options.allowWake !== false && staleSession(error) && !savedLoginSessions.has(session) && canAutoWake(session)) {
                     let current;
                     try {
                         current = await wakeShared(session.accountScope, options.signal);
@@ -26624,6 +26638,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                         throw error;
                     }
                     applySandbox(session, current);
+                    if (descriptorKeys.has(session)) refreshedBoxes.set(descriptorKeys.get(session), current);
                     return await gatewayCall(session, method, body, {
                         ...options,
                         refreshedSession: true,
@@ -27557,7 +27572,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (!bot) throw new GatewayError("Skills need at least one bot. Run gbot bots create first.");
             return bot.id;
         }
-        const gatewayGone = (error)=>error instanceof GatewayError && error.status === 404;
+        const boxAnswered404 = (error)=>error instanceof GatewayError && error.status === 404 && error.kind !== "routing";
         const LIBRARY_EDIT_078 = "Grok Bot 0.78 no longer edits the skill library through the box gateway (it answers 404). Add or remove the skill in the Grok Bot app, or ask a bot to save it; gbot skills list still reads the library.";
         function backendStore(session) {
             const presignMany = async (relPaths)=>{
@@ -27586,7 +27601,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     id: await anyBotId(session)
                 }));
             } catch (error) {
-                if (!hasBackend(session) || !gatewayGone(error)) throw error;
+                if (!hasBackend(session) || !(error instanceof GatewayError) || error.status !== 404) throw error;
                 debug("skills: the box gateway answered 404; reading the library from the box store");
             }
             return (await readSkillLibrary(backendStore(session))).map(({ unreadable, ...skill })=>skill);
@@ -27601,7 +27616,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             try {
                 id = await anyBotId(session);
             } catch (error) {
-                if (gatewayGone(error)) throw new GatewayError(LIBRARY_EDIT_078, {
+                if (boxAnswered404(error)) throw new GatewayError(LIBRARY_EDIT_078, {
                     status: 404,
                     method: "listAgents",
                     code: "LIBRARY_EDIT_UNAVAILABLE"
@@ -27615,7 +27630,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     markdown: text
                 });
             } catch (error) {
-                if (gatewayGone(error)) throw new GatewayError(LIBRARY_EDIT_078, {
+                if (boxAnswered404(error)) throw new GatewayError(LIBRARY_EDIT_078, {
                     status: 404,
                     method: "importAgentWorkflowText",
                     code: "LIBRARY_EDIT_UNAVAILABLE"
@@ -27640,7 +27655,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     id
                 }));
             } catch (error) {
-                if (gatewayGone(error)) throw new GatewayError(LIBRARY_EDIT_078, {
+                if (boxAnswered404(error)) throw new GatewayError(LIBRARY_EDIT_078, {
                     status: 404,
                     method: error.method,
                     code: "LIBRARY_EDIT_UNAVAILABLE"
@@ -28396,7 +28411,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     thread: data
                 };
             } catch (error) {
-                if (gatewayGone(error)) {
+                if (boxAnswered404(error)) {
                     throw new GatewayError("Grok Bot 0.78 does not serve threads by root message (the box gateway answers 404, and the backend has no call for it). Read the conversation with gbot thread " + JSON.stringify(rec.name) + " (add --after <cursor> for new rows).", {
                         status: 404,
                         method: "getAgentThread",
@@ -28904,6 +28919,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const mapped = normalizeHeaderMap(body.gatewayHeaders || body.gateway_headers);
             if (Object.keys(mapped).length) return mapped;
             const token = body.anyrunNetworkToken || body.anyrun_network_token || body.networkToken;
+            const portToken = body.gatewayPortToken || body.gateway_port_token;
+            if (portToken && (!token || body.egressTunnelPortToken || body.egress_tunnel_port_token)) {
+                return {
+                    "x-anyrun-port-token": String(portToken)
+                };
+            }
             return token ? {
                 "x-anyrun-network-token": String(token)
             } : {};

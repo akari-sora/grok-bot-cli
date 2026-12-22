@@ -191,6 +191,22 @@ test("404 text/plain that could not be routed is a routing failure", async (t) =
   assert.doesNotMatch(error.message, /gateway-secret-token/);
 });
 
+test("a token cut by the 300 character limit of an error is still redacted", async (t) => {
+  const error = await sendError(t, new Response("x".repeat(290) + TOKEN, { status: 400, headers: { "content-type": "text/plain" } }));
+  assert.equal(error.message.includes(TOKEN.slice(0, 6)), false);
+});
+
+test("404 from the proxy for a box that is gone is a routing failure; another proxy reason is not", async (t) => {
+  const gone = await sendError(t, new Response("", { status: 404, headers: { "x-anyrun-error-source": "anyrun-proxy", "x-anyrun-failure-reason": "pod_not_found" } }));
+  assert.equal(gone.kind, "routing");
+  assert.equal(gone.failureReason, "pod_not_found");
+  assert.equal(gone.delivery, "rejected");
+
+  const other = await sendError(t, new Response("", { status: 404, headers: { "x-anyrun-failure-reason": "port_not_found" } }));
+  assert.equal(other.kind, "client");
+  assert.equal(other.failureReason, "port_not_found");
+});
+
 test("404 JSON unknown method is unsupported, not routing", async (t) => {
   const error = await sendError(t, new Response(JSON.stringify({
     failureCode: "gateway/unknown-method",
