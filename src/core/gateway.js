@@ -869,7 +869,8 @@ async function gatewayCall(session, method, body = {}, options = {}) {
         throw error;
       }
       applySandbox(session, current);
-      return await gatewayCall(session, method, body, { ...options, refreshedSession: true });
+      // One retry in all: wakeShared has already brought the box up, so a 417 now is an answer, not a reason to wake again.
+      return await gatewayCall(session, method, body, { ...options, refreshedSession: true, allowWake: false });
     }
     if (!canRetryAsleep(method, error, session, options)) throw error;
     let sandbox;

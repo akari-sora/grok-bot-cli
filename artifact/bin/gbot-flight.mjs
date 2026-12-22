@@ -33671,7 +33671,8 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     applySandbox(session, current);
                     return await gatewayCall(session, method, body, {
                         ...options,
-                        refreshedSession: true
+                        refreshedSession: true,
+                        allowWake: false
                     });
                 }
                 if (!canRetryAsleep(method, error, session, options)) throw error;

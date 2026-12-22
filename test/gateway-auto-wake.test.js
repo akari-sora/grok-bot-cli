@@ -214,6 +214,33 @@ test("a descriptor token the box no longer knows is replaced once, and only once
   assert.deepEqual(calls.map((call) => call.host), ["box"]);
 });
 
+test("a send refused with 401 and then 417 is sent twice at most", async (t) => {
+  const statuses = [];
+  const box = await listen(async (req, res) => {
+    await readBody(req);
+    statuses.push(statuses.length === 0 ? 401 : 417);
+    if (statuses.length === 1) {
+      res.statusCode = 401;
+      res.end("Unauthorized");
+      return;
+    }
+    asleep(res);
+  });
+  let ensures = 0;
+  const backend = await listen(async (req, res) => {
+    await readBody(req);
+    ensures += 1;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(runningBody(origin(box))));
+  });
+  t.after(() => Promise.all([box, backend].map((server) => new Promise((resolve) => server.close(resolve)))));
+  const home = writeLogin(jwt(Math.floor(Date.now() / 1000) + 3600));
+  await assert.rejects(withEnv(envFor(home, backend), () => sendPrompt(session(origin(box)), { agentId: "bot-1", text: "hi" })),
+    (error) => error.code === "BOX_ASLEEP" || error.status === 417);
+  assert.deepEqual(statuses, [401, 417]);
+  assert.equal(ensures, 1);
+});
+
 test("STARTING then RUNNING is polled with wake false about every 3 seconds", async (t) => {
   const bodies = [];
   const times = [];
