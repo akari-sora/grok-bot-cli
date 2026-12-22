@@ -26614,6 +26614,21 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                         refreshedSession: true
                     });
                 }
+                if (!options.refreshedSession && options.allowWake !== false && error instanceof GatewayError && error.kind === "auth" && !savedLoginSessions.has(session) && canAutoWake(session)) {
+                    let current;
+                    try {
+                        current = await wakeShared(session.accountScope, options.signal);
+                    } catch (refreshError) {
+                        if (options.signal?.aborted) throw cancelledSubmission();
+                        if (error.cause === undefined && refreshError instanceof Error) error.cause = refreshError;
+                        throw error;
+                    }
+                    applySandbox(session, current);
+                    return await gatewayCall(session, method, body, {
+                        ...options,
+                        refreshedSession: true
+                    });
+                }
                 if (!canRetryAsleep(method, error, session, options)) throw error;
                 let sandbox;
                 try {
