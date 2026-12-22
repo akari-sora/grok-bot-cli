@@ -175,6 +175,45 @@ test("listAgents 417 wakes a hibernated box and retries on the new gateway", asy
   assert.equal(calls.some((call) => JSON.stringify(call).includes(TOKEN_MARK)), false);
 });
 
+test("a descriptor token the box no longer knows is replaced once, and only once", async (t) => {
+  // The app's descriptor keeps the token of the box as it was; after a sleep the box answers it with 401.
+  const calls = [];
+  let accept = NEW_GATEWAY;
+  const box = await listen(async (req, res) => {
+    calls.push({ host: "box", url: req.url, authorization: req.headers.authorization, body: await readBody(req) });
+    if (req.headers.authorization !== `Bearer ${accept}`) {
+      res.statusCode = 401;
+      res.end("Unauthorized");
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(req.url.endsWith("sendPrompt") ? { ok: true } : { agents: [{ id: "bot-1", name: "General" }] }));
+  });
+  const backend = await listen(async (req, res) => {
+    calls.push({ host: "backend", url: req.url, body: await readBody(req) });
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(runningBody(origin(box))));
+  });
+  t.after(() => Promise.all([box, backend].map((server) => new Promise((resolve) => server.close(resolve)))));
+  const home = writeLogin(jwt(Math.floor(Date.now() / 1000) + 3600));
+  const env = envFor(home, backend);
+
+  const rows = await withEnv(env, () => listAgents(session(origin(box))));
+  assert.equal(rows[0].id, "bot-1");
+  assert.deepEqual(calls.map((call) => call.host), ["box", "backend", "box"]);
+
+  // A box that refuses the current token too is not asked a third time.
+  calls.length = 0;
+  accept = "some-other-token";
+  await assert.rejects(withEnv(env, () => listAgents(session(origin(box)))), (error) => error.status === 401 && error.kind === "auth");
+  assert.deepEqual(calls.map((call) => call.host), ["box", "backend", "box"]);
+
+  // Switched off, the refusal is the answer.
+  calls.length = 0;
+  await assert.rejects(withEnv({ ...env, GBOT_AUTO_WAKE: "0" }, () => listAgents(session(origin(box)))), (error) => error.status === 401);
+  assert.deepEqual(calls.map((call) => call.host), ["box"]);
+});
+
 test("STARTING then RUNNING is polled with wake false about every 3 seconds", async (t) => {
   const bodies = [];
   const times = [];
