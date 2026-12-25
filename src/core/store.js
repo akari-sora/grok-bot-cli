@@ -175,13 +175,14 @@ export function listRecords(root) {
 }
 
 export function resolveRef(root, ref) {
+  const needle = ref.trim().toLowerCase();
+  if (!needle) throw new StoreError("A bot or group name or id is required.");
   const records = listRecords(root);
   if (isUuid(ref)) {
-    const exact = records.find((r) => r.id.toLowerCase() === ref.toLowerCase());
+    const exact = records.find((r) => r.id.toLowerCase() === needle);
     if (!exact) throw new StoreError(`No bot or group with id ${ref}`);
     return exact;
   }
-  const needle = ref.trim().toLowerCase();
   const matches = records.filter(
     (r) => r.name.toLowerCase() === needle || r.title.toLowerCase() === needle,
   );

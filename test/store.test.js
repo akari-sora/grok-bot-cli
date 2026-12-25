@@ -54,6 +54,16 @@ test("create list delete bots", async () => {
   });
 });
 
+test("blank references never delete or update the only untitled bot", async () => {
+  await withRoot((root) => {
+    const bot = createAgent(root, { name: "Oncall" });
+    createAgent(root, { name: "Pager", title: "Night shift" });
+    assert.throws(() => deleteAgent(root, "   "), /name or id is required/);
+    assert.throws(() => updateAgent(root, "\t", { name: "Wrong" }), /name or id is required/);
+    assert.deepEqual(listRecords(root).find((row) => row.id === bot.id), bot);
+  });
+});
+
 test("group add remove set", async () => {
   await withRoot((root) => {
     createAgent(root, { name: "Alpha" });
