@@ -912,8 +912,21 @@ for (const [label, caps] of [
     // One capability call for the session, and one stderr notice.
     assert.equal(rpcCalls(calls, "GetGrokBotRuntimeCapabilities").length, 1);
     assert.equal(errors.filter((line) => /server roster is off for this login/.test(line)).length, 1);
+    assert.equal(rpcCalls(calls, "ListGrokBotAgents").length, 1, "only the first lookup speculates before capabilities are known");
+    assert.equal(boxCalls(calls, "listAgents").length, 4, "one initial probe, then one authoritative read per lookup");
   });
 }
+
+test("a fast roster failure is handled while the capability check is still pending", async (t) => {
+  const { run } = await backendSession(t, { rpcs: {
+    GetGrokBotRuntimeCapabilities: async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      return CAPS_ON;
+    },
+    ListGrokBotAgents: () => connectError("unavailable", "down", 503),
+  } });
+  await assert.rejects(run((session) => listAgents(session)), (error) => error.status === 503);
+});
 
 test("the capability answer is asked once per session while the server roster is on", async (t) => {
   const { calls, run } = await backendSession(t);

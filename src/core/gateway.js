@@ -1324,7 +1324,7 @@ function clientStates(session, signal) {
 // the lookup: a guessed roster could point a send or a delete at the wrong bot. The answer is kept for
 // the session, so it costs one call; an error is not kept.
 const serverRosterModes = new WeakMap();
-const boxRosterNotices = new WeakSet();
+const boxRosterSessions = new WeakSet();
 
 function serverRosterOn(session, signal) {
   let known = serverRosterModes.get(session);
@@ -1343,8 +1343,8 @@ function serverRosterOn(session, signal) {
 }
 
 function noteBoxRoster(session) {
-  if (boxRosterNotices.has(session)) return;
-  boxRosterNotices.add(session);
+  if (boxRosterSessions.has(session)) return;
+  boxRosterSessions.add(session);
   console.error("gbot: the server roster is off for this login (GetGrokBotRuntimeCapabilities); using the box roster and the box gateway.");
 }
 
@@ -1362,22 +1362,20 @@ async function gatewayRoster(session, signal) {
  */
 async function roster(session, { signal, clientState = false } = {}) {
   if (!hasBackend(session)) return gatewayRoster(session, signal);
-  const onRead = serverRosterOn(session, signal);
-  const listRead = backendCall(session, "ListGrokBotAgents", {}, { signal });
-  const statesRead = clientState ? clientStates(session, signal) : Promise.resolve(undefined);
-  const boxRead = boxRows(session, signal);
-  const abandon = () => {
-    for (const read of [listRead, statesRead, boxRead]) read.catch(() => {});
-  };
-  let on;
-  try {
-    on = await onRead;
-  } catch (error) {
-    abandon();
-    throw error;
+  let reads;
+  if (!boxRosterSessions.has(session)) {
+    const onRead = serverRosterOn(session, signal);
+    reads = Promise.all([
+      backendCall(session, "ListGrokBotAgents", {}, { signal }),
+      clientState ? clientStates(session, signal) : undefined,
+      boxRows(session, signal),
+    ]);
+    // A speculative read can fail before capabilities settle. Observe it immediately,
+    // but keep the original rejection for the caller when the server roster is on.
+    reads.catch(() => {});
+    if (!await onRead) reads = undefined;
   }
-  if (!on) {
-    abandon();
+  if (!reads) {
     noteBoxRoster(session);
     // The box is the only roster here, so this read may wake it, as before 0.78.x.
     const records = (await gatewayRoster(session, signal)).map((rec) => ({ ...rec, roster: "box" }));
@@ -1385,14 +1383,7 @@ async function roster(session, { signal, clientState = false } = {}) {
     boxFallbackRosters.add(records);
     return records;
   }
-  let data;
-  try {
-    data = await listRead;
-  } catch (error) {
-    abandon();
-    throw error;
-  }
-  const [clients, box] = await Promise.all([statesRead, boxRead]);
+  const [data, clients, box] = await reads;
   const listed = new Set();
   const records = [];
   for (const agent of Array.isArray(data?.agents) ? data.agents : []) {
