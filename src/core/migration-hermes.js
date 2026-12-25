@@ -595,19 +595,27 @@ function previewHermes(plan, dest) {
 /**
  * --move-routines, once the Grok Bot copy of `job`'s routine is confirmed off: resume its paused job
  * (`hermes -p PROFILE cron resume <job id>`, once) and read it back. Resolves `on` (read back active),
- * `off` (paused or missing: not running here) or `unknown` (the read-back failed), with the error.
+ * `off` (paused or missing) or `unknown` (failed or ambiguous read-back), with the error.
  */
 export async function resumeHermesJob(hermes, plan, job) {
   const message = (e) => String(e?.message ?? e).slice(0, 300);
   let profileDir, found, error = null;
-  const read = async () => (await hermes.helper('readback', { foreign_ids: [] }, { home: profileDir })).cron.filter((j) => String(j.name ?? '').endsWith(job.tag));
+  const read = async () => {
+    const { cron } = await hermes.helper('readback', { foreign_ids: [] }, { home: profileDir });
+    const matches = cron.filter((j) => String(j.name ?? '').endsWith(job.tag));
+    // Only a confirmed off state permits re-enabling the source routine.
+    if (matches.length > 1) throw new Error(`${matches.length} jobs for one routine`);
+    const [match] = matches;
+    if (match && !['scheduled', 'paused'].includes(match.state)) throw new Error(`Unknown Hermes job state: ${match.state}`);
+    return match;
+  };
   try { profileDir = await hermes.profileDir(plan.profile); found = await read(); } catch (e) { return { state: 'unknown', error: message(e) }; }
-  if (found.length !== 1) return { state: 'off', error: found.length ? `${found.length} jobs for one routine` : 'the job is missing' };
-  if (found[0].state !== 'scheduled') {
-    try { await hermes.run(['-p', plan.profile, 'cron', 'resume', String(found[0].id)], { timeoutMs: 120_000 }); } catch (e) { error = message(e); }
+  if (!found) return { state: 'off', error: 'the job is missing' };
+  if (found.state === 'paused') {
+    try { await hermes.run(['-p', plan.profile, 'cron', 'resume', String(found.id)], { timeoutMs: 120_000 }); } catch (e) { error = message(e); }
     try { found = await read(); } catch (e) { return { state: 'unknown', error: message(e) }; }
   }
-  return found.length === 1 && found[0].state === 'scheduled' ? { state: 'on' } : { state: 'off', error: error ?? `still ${found[0]?.state ?? 'missing'} after cron resume` };
+  return found?.state === 'scheduled' ? { state: 'on' } : { state: 'off', error: error ?? `still ${found?.state ?? 'missing'} after cron resume` };
 }
 
 /** `hermes -p PROFILE cron create …` for one planned job, paused unless --activate-routines. */

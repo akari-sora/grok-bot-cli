@@ -874,6 +874,44 @@ test('move: a roll back that fails is reported loudly with the exact manual fix'
   assert.match(importText(r), /\n {2}✗ a5 "Morning digest" \(0 8 \* \* \* Asia\/Taipei\): ROUTINE MAY RUN NOWHERE: paused in Grok Bot, not turned on in Hermes, and turning it back on in Grok Bot is not confirmed \(timed out; delivery is unknown\)\. Fix by hand: turn "Morning digest" back on in the Grok Bot app/);
 });
 
+for (const when of ['before', 'after']) {
+  test(`move: duplicate Hermes jobs ${when} resume never turn the Grok Bot routine back on`, async (t) => {
+    const root = tmp(t);
+    const duplicate = () => {
+      const jobs = fake.state(PROFILE).jobs;
+      jobs.push({ ...jobs[0], id: 'another-job', state: 'scheduled' });
+    };
+    const fake = fakeHermes(join(root, 'hermes'), {
+      resumeFails: () => { if (when === 'after') duplicate(); return false; },
+    });
+    const control = fakeSwitch((id, n, enabled) => {
+      if (when === 'before' && !enabled) duplicate();
+      return { id, enabled };
+    });
+    const r = await importMigration({ archive: diskArchive(root, [AUTO]), to: 'hermes', profile: PROFILE, yes: true, accept: false,
+      moveRoutines: true, hermes: fake.hermes, routineSwitch: control, onProgress: () => {} });
+    assert.deepEqual(control.calls.map((c) => c.slice(0, 3)), [[BOT, 'a1', false]]);
+    assert.equal(fake.calls.filter((c) => c.args?.[3] === 'resume').length, when === 'before' ? 0 : 1);
+    assert.equal(r.exitCode, 3);
+    const [result] = r.switchOver;
+    assert.deepEqual([result.destination, result.source, result.rolledBack], ['unknown', 'paused', false]);
+    assert.match(result.error, /2 jobs for one routine/);
+  });
+}
+
+test('move: an unrecognized Hermes state after resume does not prove the job is off', async (t) => {
+  const root = tmp(t);
+  const fake = fakeHermes(join(root, 'hermes'), {
+    resumeFails: (job) => { job.state = 'starting'; return true; },
+  });
+  const control = fakeSwitch();
+  const r = await importMigration({ archive: diskArchive(root, [AUTO]), to: 'hermes', profile: PROFILE, yes: true, accept: false,
+    moveRoutines: true, hermes: fake.hermes, routineSwitch: control, onProgress: () => {} });
+  assert.deepEqual(control.calls.map((c) => c.slice(0, 3)), [[BOT, 'a1', false]]);
+  assert.equal(r.switchOver[0].destination, 'unknown');
+  assert.equal(r.exitCode, 3);
+});
+
 test('move: when the Hermes read-back fails after the resume, the state is unknown and Grok Bot is not turned back on', async (t) => {
   const root = tmp(t);
   let resumed = false;
