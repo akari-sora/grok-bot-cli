@@ -21,9 +21,14 @@ async function fixture(
     sent = [],
     items = [];
   let state = active ? "inProgress" : finalStatus;
+  let failResume = false;
   const fake = await fakeAppServer({
     initialize: (_, ok) => ok({}),
-    "thread/resume": (p, ok) =>
+    "thread/resume": (p, ok, err) => {
+      if (failResume) {
+        failResume = false;
+        return err({ code: -32603, message: "Thread unavailable" });
+      }
       ok({
         thread: {
           id: p.threadId,
@@ -31,7 +36,8 @@ async function fixture(
           status: { type: active ? "active" : "idle" },
         },
         cwd: process.cwd(),
-      }),
+      });
+    },
     "thread/turns/list": (_, ok) =>
       ok({
         data: items.length || active ? [{ id: "turn-1", status: state }] : [],
@@ -98,6 +104,9 @@ async function fixture(
     sent,
     items,
     fake,
+    failNextResume() {
+      failResume = true;
+    },
     complete() {
       state = "completed";
       items.push({
@@ -198,6 +207,42 @@ test("historical messages without requestId do not block a new tracked request",
   assert.match(calls[0].params.input[0].text, /New answer/);
   assert.doesNotMatch(calls[0].params.input[0].text, /Historical output/);
 });
+
+for (const failure of ["unreadable event", "failed conversation open", "restart after failed open"]) {
+  test(`relay preserves transcript order across compaction (${failure})`, async (t) => {
+    let now = 1000;
+    const f = await fixture(t, { clock: () => now });
+    f.page.push({ id: "old", kind: "event" });
+    await f.engine.startBinding({ grokTarget: "target", codexThreadId: "thread" });
+    // The eighth write compacts either the recovered batch or the failed open.
+    for (let i = 0; i < 4; i++) {
+      f.page.push({ id: "event-" + i, kind: "event" });
+      await f.engine.tick();
+    }
+    // The inbound hashes sort opposite to transcript order, with tied timestamps.
+    f.page.push(
+      { id: "t1s0", kind: "send-message", requestId: "r1", text: "Instruction" },
+      { id: "t2s0", kind: "send-message", requestId: "r2", text: "Correction" },
+    );
+    if (failure === "unreadable event")
+      f.page.push({ id: "last", kind: "event", unreadable: true });
+    else f.failNextResume();
+    await f.engine.tick();
+    const starts = () => f.fake.received.filter((r) => r.method === "turn/start");
+    assert.equal(starts().length, 0);
+    const expected = ["Instruction", "Correction"];
+    if (failure === "unreadable event") {
+      f.page.at(-1).unreadable = false;
+      now += 2000;
+    } else if (failure === "restart after failed open") {
+      await f.restart();
+      f.page.push({ id: "third", kind: "send-message", requestId: "r3", text: "Follow-up" });
+      expected.push("Follow-up");
+    }
+    await f.engine.tick();
+    assert.deepEqual(starts().map((r) => r.params.input[0].text.split("\n").at(-1)), expected);
+  });
+}
 
 for (const [kind, id] of [["send-message", "held"], ["unknown", "held"], ["send-message", undefined]]) {
   test(`unreadable ${kind} (${id ?? "no id"}) holds the checkpoint across restart and resumes once the body is back`, async (t) => {

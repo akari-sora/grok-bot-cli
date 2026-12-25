@@ -72,6 +72,7 @@ const recordSchema = z.strictObject({
   messageId: relayId.nullable(),
   returnId: relayId.nullable(),
   createdAt: z.number(),
+  sequence: z.number().int().positive().optional(),
   fingerprint: z.string(),
 });
 const sections = {

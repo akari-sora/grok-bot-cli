@@ -68,7 +68,7 @@ export function receipt(record) {
   };
 }
 
-export function createRecordFactory({ env, clock }) {
+export function createRecordFactory({ env, clock, sequence = 0 }) {
   function envelope(input = {}) {
     const canonical = buildEnvelope({
       correlationId: input.correlationId,
@@ -112,6 +112,7 @@ export function createRecordFactory({ env, clock }) {
       messageId: null,
       returnId: null,
       createdAt: clock(),
+      sequence: ++sequence,
       fingerprint: input.fingerprint ?? hash([kind, id]),
     };
   }

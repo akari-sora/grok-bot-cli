@@ -121,7 +121,11 @@ export async function openRelayEngine({
     for (const key of Object.keys(next)) if (next[key] === undefined) delete next[key];
     return change("records", next);
   };
-  const { envelope, newRecord } = createRecordFactory({ env, clock });
+  const { envelope, newRecord } = createRecordFactory({
+    env,
+    clock,
+    sequence: records(state.read()).reduce((last, r) => Math.max(last, r.sequence ?? 0), 0),
+  });
   const { baseline, poll } = createIntake({
     state,
     gateway,
@@ -346,8 +350,12 @@ export async function openRelayEngine({
   }
   async function submitPrepared() {
     let attempts = 0;
-    for (const r of records(state.read())) {
-      if (r.submission !== "prepared" || !runnable(r)) continue;
+    // Compaction sorts record keys by hash. Keep older, unnumbered records first.
+    const prepared = records(state.read())
+      .filter((r) => r.submission === "prepared")
+      .sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0) || a.createdAt - b.createdAt);
+    for (const r of prepared) {
+      if (!runnable(r)) continue;
       const key = r.kind === "codex" ? conversationKey(r) : null;
       if (key && deferredConversations.has(key)) continue;
       if (attempts === 20) return;
