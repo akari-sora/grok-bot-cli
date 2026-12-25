@@ -83,7 +83,7 @@ export async function readMailbox(backend, target, { recipient, topic = null, af
       if (!entry.id) return [];
       const raw = delta.entries[index];
       const nested = raw?.message && typeof raw.message === 'object' ? raw.message : null;
-      const hasUserRole = [raw?.role, raw?.kind, raw?.type, nested?.role, nested?.type].includes('user');
+      const hasUserRole = [raw?.role, raw?.sender, raw?.kind, raw?.type, nested?.role, nested?.type].includes('user');
       const unattributed = entry.role === 'unknown' && includeUnattributed && !hasUserRole;
       if (entry.role !== 'assistant' && !unattributed) return [];
       const packet = decodePacket(entry.text);

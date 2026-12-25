@@ -68,7 +68,9 @@ test('unattributed opt-in requires addressed non-self packet and excludes user r
   const entries = [entry('1', 'unknown', incoming), entry('2', 'user', incoming),
     entry('3', 'unknown', encodePacket(packet({ to: null }))),
     entry('4', 'unknown', encodePacket(packet({ from: 'beta' }))),
-    { id: '5', role: 'assistant', message: { role: 'user', content: incoming } }];
+    { id: '5', role: 'assistant', message: { role: 'user', content: incoming } },
+    { id: '6', role: 'assistant', sender: 'user', text: incoming },
+    { id: '7', role: 'unknown', sender: 'user', text: incoming }];
   const base = await readMailbox(backendFor(entries), 'demo', { recipient: 'beta' });
   assert.equal(base.messages.length, 0);
   const out = await readMailbox(backendFor(entries), 'demo', { recipient: 'beta', includeUnattributed: true });
