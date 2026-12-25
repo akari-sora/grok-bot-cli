@@ -332,6 +332,22 @@ test("an unreadable row holds the incremental cursor, so it is read again once i
   assert.equal(stillDown.cursor, "u1", "the cursor does not move past it");
 });
 
+test("an unreadable old body or cursor never rewinds a known checkpoint", () => {
+  const fresh = { id: "fresh", text: "new" };
+  for (const held of ["old", "seen"]) {
+    const entries = [{ id: "first" }, { id: "old" }, { id: "seen" }, fresh, { id: "later", unreadable: true }];
+    entries.find((entry) => entry.id === held).unreadable = true;
+    assert.deepEqual(transcriptDelta({ entries }, { after: "seen" }), {
+      cursor: "fresh", entries: [fresh], entryCount: 1, gapReset: false,
+    });
+    entries[3] = { text: "no id" };
+    const gap = transcriptDelta({ entries }, { after: "seen" });
+    assert.equal(gap.gapReset, true);
+    assert.equal(gap.cursor, "seen");
+    assert.deepEqual(gap.entries, [entries[3]]);
+  }
+});
+
 test("the first read and a gap reset also stop before an unreadable row (round 7)", () => {
   const page = (a1) => ({ entries: [{ id: "u1", kind: "send-message", text: "one" }, a1, { id: "a2", kind: "send-message", text: "two" }] });
   const down = { id: "a1", kind: "send-message", unreadable: true };

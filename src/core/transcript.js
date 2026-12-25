@@ -74,20 +74,20 @@ function untilUnreadable(entries) {
 
 export function transcriptDelta(payload, { after, limit = 40 } = /** @type {{ after?: string, limit?: number }} */ ({})) {
   const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
-  const page = untilUnreadable(transcriptEntries(payload).slice(-bounded));
-  if (after === undefined) {
-    const gapReset = page.length > 0 && !sourceEntryId(page[page.length - 1]);
-    return { cursor: lastSourceId(page), entries: page, entryCount: page.length, gapReset };
+  const tail = transcriptEntries(payload).slice(-bounded);
+  const page = untilUnreadable(tail);
+  // Previously consumed bodies may be unavailable now. Their ids still locate the checkpoint.
+  const index = after === undefined ? -1 : tail.findIndex((entry) => sourceEntryId(entry) === after);
+  if (index !== -1) {
+    const entries = index < page.length ? page.slice(index + 1) : untilUnreadable(tail.slice(index + 1));
+    const gapReset = entries.length > 0 && !sourceEntryId(entries.at(-1));
+    // An idless tail normally resets to a snapshot, unless that would rewind the cursor.
+    if (!gapReset || index >= page.length) {
+      return { cursor: lastSourceId(entries, after), entries, entryCount: entries.length, gapReset };
+    }
   }
-  const afterIndex = page.findIndex((entry) => sourceEntryId(entry) === after);
-  if (afterIndex === -1) {
-    return { cursor: lastSourceId(page), entries: page, entryCount: page.length, gapReset: true };
-  }
-  const entries = page.slice(afterIndex + 1);
-  if (entries.length > 0 && !sourceEntryId(entries[entries.length - 1])) {
-    return { cursor: lastSourceId(page), entries: page, entryCount: page.length, gapReset: true };
-  }
-  return { cursor: lastSourceId(entries, after), entries, entryCount: entries.length, gapReset: false };
+  const gapReset = after !== undefined || (page.length > 0 && !sourceEntryId(page.at(-1)));
+  return { cursor: lastSourceId(page), entries: page, entryCount: page.length, gapReset };
 }
 
 function evidenceText(value) {

@@ -46,6 +46,15 @@ test('bounded wait advances cursor and returns a new addressed packet', async ()
   assert.equal(empty.timedOut, true); assert.equal(ms, 3000);
 });
 
+test('an old unavailable body cannot make the mailbox replay previously read packets', async () => {
+  const text = encodePacket(packet());
+  const entries = [entry('1', 'assistant', text), { id: '2', unreadable: true }, entry('3', 'assistant', text), entry('4', 'assistant', text)];
+  const out = await readMailbox(backendFor(entries), 'demo', { recipient: 'beta', after: '3' });
+  assert.deepEqual(out.messages.map((msg) => msg.entryId), ['4']);
+  assert.equal(out.cursor, '4');
+  assert.equal(out.gapReset, false);
+});
+
 test('send preserves delivery ambiguity and does not claim reply', async () => {
   let sent;
   const out = await sendMailbox({ send: async (target, data) => { sent = {target,data}; return { delivery: 'unknown', clientNonce: 'nonce' }; } }, 'demo', packet());
