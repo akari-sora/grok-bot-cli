@@ -14,9 +14,11 @@ export function createIntake({
   async function baseline(targetId) {
     if (state.read().targets[targetId]) return;
     const page = pageEntries(await gateway.tail(targetId));
+    const cursor = page.length ? sourceEntryId(page.at(-1)) : null;
+    if (cursor === "") throw new Error("Cannot start the relay while the latest transcript id is unreadable. Retry shortly.");
     await change("targets", {
       id: targetId,
-      cursor: page.length ? sourceEntryId(page.at(-1)) : null,
+      cursor,
       baseline: true,
       state: "running",
       reason: null,
@@ -48,11 +50,13 @@ export function createIntake({
         auth = [401, 403].includes(error.status);
       return readFailure(coverage ? "invalid-coverage" : auth ? "auth" : "gateway-disconnected", coverage);
     }
-    const current = page.length ? sourceEntryId(page.at(-1)) : null;
+    const current = sourceEntryId(page.at(-1)) || null;
     const index =
       target.cursor === null
         ? -1
         : page.findIndex((e) => sourceEntryId(e) === target.cursor);
+    if (target.cursor !== null && index === -1 && page.some((entry) => !sourceEntryId(entry)))
+      return readFailure("transcript-unreadable");
     if (
       (target.cursor !== null && index === -1) ||
       (target.cursor === null && page.length === 200)

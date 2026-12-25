@@ -1625,6 +1625,23 @@ test("an unroutable box tail falls back to ListGrokBotTranscriptEntries, oldest 
   assert.deepEqual(transcriptDelta(out.transcript, { after: "t3u" }).entries.map((entry) => entry.id), ["t3s0", "event-1"]);
 });
 
+test("an unreadable body without a row id holds the cursor until its message returns", async (t) => {
+  const page = tailPage([{ id: "seen" }, { id: "held", kind: "send-message" }, { id: "later" }]);
+  const held = page.entries[1];
+  page.entries[1] = { seq: "2", entryKind: "send-message", bodyOmitted: true };
+  const { run } = await backendSession(t, { rpcs: { ListGrokBotTranscriptEntries: () => page } });
+  const read = async (after) => {
+    const out = await run((session) => getTranscriptTail(session, "General", 40));
+    return transcriptDelta(out.transcript, { after });
+  };
+  for (const after of ["seen", "held"]) {
+    assert.deepEqual(await read(after), { cursor: after, entries: [], entryCount: 0, gapReset: false });
+  }
+  page.entries[1] = held;
+  assert.deepEqual((await read("seen")).entries.map((entry) => entry.id), ["held", "later"]);
+  assert.deepEqual((await read("held")).entries.map((entry) => entry.id), ["later"]);
+});
+
 test("a tail body kept in the store is read from blobs/<sha256>; one that cannot be read is marked unreadable", async (t) => {
   const stored = { kind: "send-message", id: "t4s0", message: { type: "text", content: "A long reply." }, requestId: "req-2" };
   const bytes = Buffer.from(JSON.stringify(stored));

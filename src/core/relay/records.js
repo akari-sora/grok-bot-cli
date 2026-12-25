@@ -31,6 +31,8 @@ export function pageEntries(payload) {
   const ids = new Set();
   for (const e of page) {
     const id = sourceEntryId(e);
+    // Omitted bodies may contain the only copy of the id. Intake holds these rows.
+    if (e?.unreadable === true && !id) continue;
     relayId.parse(id);
     if (ids.has(id) || typeof e.kind !== "string" || !e.kind)
       throw new Error("Invalid transcript coverage");

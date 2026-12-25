@@ -78,6 +78,10 @@ export function transcriptDelta(payload, { after, limit = 40 } = /** @type {{ af
   const page = untilUnreadable(tail);
   // Previously consumed bodies may be unavailable now. Their ids still locate the checkpoint.
   const index = after === undefined ? -1 : tail.findIndex((entry) => sourceEntryId(entry) === after);
+  // The missing id may be the checkpoint itself. Wait for the body before declaring a gap.
+  if (after && index === -1 && tail.some((entry) => entry?.unreadable === true && !sourceEntryId(entry))) {
+    return { cursor: after, entries: [], entryCount: 0, gapReset: false };
+  }
   if (index !== -1) {
     const entries = index < page.length ? page.slice(index + 1) : untilUnreadable(tail.slice(index + 1));
     const gapReset = entries.length > 0 && !sourceEntryId(entries.at(-1));

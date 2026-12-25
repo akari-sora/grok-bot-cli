@@ -199,14 +199,14 @@ test("historical messages without requestId do not block a new tracked request",
   assert.doesNotMatch(calls[0].params.input[0].text, /Historical output/);
 });
 
-for (const kind of ["send-message", "unknown"]) {
-  test(`unreadable ${kind} holds the checkpoint across restart and resumes once the body is back`, async (t) => {
+for (const [kind, id] of [["send-message", "held"], ["unknown", "held"], ["send-message", undefined]]) {
+  test(`unreadable ${kind} (${id ?? "no id"}) holds the checkpoint across restart and resumes once the body is back`, async (t) => {
     let now = 1000;
     const f = await fixture(t, { clock: () => now });
     const starts = () => f.fake.received.filter((r) => r.method === "turn/start");
     f.page.push({ id: "old", kind: "note", unreadable: true });
     await f.engine.startBinding({ grokTarget: "target", codexThreadId: "thread" });
-    f.page.push({ id: "held", kind, unreadable: true }, { id: "later", kind: "event" });
+    f.page.push({ id, kind, unreadable: true }, { id: "later", kind: "event" });
     await f.engine.tick();
     const [held] = f.engine.status().targets;
     assert.equal(held.state, "backoff");
@@ -226,6 +226,31 @@ for (const kind of ["send-message", "unknown"]) {
     assert.equal(f.engine.status().targets[0].state, "running");
   });
 }
+
+test("a missing checkpoint id in an unreadable row delays polling without replaying history", async (t) => {
+  let now = 1000;
+  const f = await fixture(t, { clock: () => now });
+  f.page.push({ kind: "send-message", unreadable: true });
+  const link = () => f.engine.startBinding({ grokTarget: "target", codexThreadId: "thread" });
+  await assert.rejects(link(), /unreadable/i);
+  assert.equal(f.engine.status().targets.length, 0);
+  const seen = { id: "seen", kind: "send-message", requestId: "before", text: "Old" };
+  f.page.push(seen);
+  await link();
+  f.page[1] = { kind: "send-message", unreadable: true };
+  f.page.push({ id: "later", kind: "send-message", requestId: "after", text: "New" });
+  await f.engine.tick();
+  const [held] = f.engine.status().targets;
+  assert.equal(held.state, "backoff");
+  assert.equal(held.cursor, "seen");
+  f.page[1] = seen;
+  now = held.nextPoll;
+  await f.engine.tick();
+  const starts = f.fake.received.filter((r) => r.method === "turn/start");
+  assert.equal(starts.length, 1);
+  assert.match(starts[0].params.input[0].text, /New/);
+  assert.equal(f.engine.status().targets[0].cursor, "later");
+});
 
 test("new messages without requestId pause intake without forwarding or advancing the checkpoint", async (t) => {
   const f = await fixture(t);

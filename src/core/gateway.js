@@ -2155,7 +2155,7 @@ async function backendTail(session, rec, limit, { signal, inlineOnly = false } =
     const entryId = typeof row.entryId === "string" && row.entryId ? row.entryId : "";
     if (!body) {
       unreadable += 1;
-      if (entryId) entries.push({ id: entryId, kind: String(row.entryKind || "unknown"), seq, unreadable: true });
+      entries.push({ ...(entryId ? { id: entryId } : {}), kind: String(row.entryKind || "unknown"), seq, unreadable: true });
       return;
     }
     entries.push((typeof body.id === "string" && body.id) || !entryId ? { ...body, seq } : { ...body, id: entryId, seq });
