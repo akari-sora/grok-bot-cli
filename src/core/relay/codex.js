@@ -7,6 +7,10 @@ import {
 } from "../codex/conversation.js";
 import { InteractionRegistry } from "./interactions.js";
 
+export function conversationKey(route) {
+  return JSON.stringify([route.threadId, route.expectedCwd ?? null]);
+}
+
 /** One initialized endpoint generation, with conversation-scoped subscriptions. */
 export function createRelayCodex({
   env,
@@ -57,7 +61,7 @@ export function createRelayCodex({
   }
   async function conversation(route) {
     const s = await connect(),
-      key = JSON.stringify([route.threadId, route.expectedCwd ?? null]);
+      key = conversationKey(route);
     if (!conversations.has(key))
       conversations.set(
         key,

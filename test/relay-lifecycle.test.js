@@ -14,7 +14,7 @@ const deferred = () => {
   return { promise, resolve };
 };
 
-test("twenty unavailable Codex threads cannot starve prepared work for another thread", async (t) => {
+test("twenty unavailable Codex routes cannot starve prepared work for the current workspace", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "relay-prepared-"));
   let engine;
   t.after(async () => {
@@ -28,6 +28,9 @@ test("twenty unavailable Codex threads cannot starve prepared work for another t
     { threadId: i < 20 ? "offline-" + i : "ready", targetId: "target", expectedCwd: process.cwd(), busyPolicy: "reject" },
     "message " + i,
   ));
+  // The thread moved. Its older delivery still requires the original directory.
+  rows[0].threadId = "ready";
+  rows[0].expectedCwd = join(dir, "old-workspace");
   await store.commit(rows.map((r) => op("records", r)));
   await store.close();
   const sent = [];
@@ -35,9 +38,9 @@ test("twenty unavailable Codex threads cannot starve prepared work for another t
   engine = await openRelayEngine({
     stateDir: dir, profile: "prepared", gateway: {},
     openSession: async () => ({ client: { closed: false, onClose() {}, close() {} } }),
-    openConversation: async (id) => {
+    openConversation: async (id, { expectedCwd }) => {
       attempts++;
-      if (id !== "ready") throw new Error("thread unavailable");
+      if (id !== "ready" || expectedCwd !== process.cwd()) throw new Error("thread unavailable");
       return {
         close() {},
         async send(text) { sent.push(text); return { delivery: "accepted" }; },

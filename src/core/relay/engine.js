@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { openRelayState, relayId } from "./state.js";
-import { createRelayCodex } from "./codex.js";
+import { conversationKey, createRelayCodex } from "./codex.js";
 import {
   hash,
   op,
@@ -93,7 +93,7 @@ export async function openRelayEngine({
     openConversation,
   });
   const stoppedBindings = new Set();
-  const deferredThreads = new Set();
+  const deferredConversations = new Set();
   const bindingControllers = new Map();
   function submissionSignal(record) {
     if (!record.bindingId) return controller.signal;
@@ -348,16 +348,17 @@ export async function openRelayEngine({
     let attempts = 0;
     for (const r of records(state.read())) {
       if (r.submission !== "prepared" || !runnable(r)) continue;
-      if (r.kind === "codex" && deferredThreads.has(r.threadId)) continue;
+      const key = r.kind === "codex" ? conversationKey(r) : null;
+      if (key && deferredConversations.has(key)) continue;
       if (attempts === 20) return;
       attempts++;
       const result = await submit(r.id);
-      // A failed prepare leaves the intent queued. Give other threads a turn
-      // before retrying it, without letting later messages on this thread pass it.
-      if (r.kind === "codex" && result.submission === "prepared")
-        deferredThreads.add(r.threadId);
+      // Keep order within a conversation. A stale workspace must not block
+      // the same thread in its current directory.
+      if (key && result.submission === "prepared")
+        deferredConversations.add(key);
     }
-    deferredThreads.clear();
+    deferredConversations.clear();
   }
   async function tick() {
     lastError = null;
