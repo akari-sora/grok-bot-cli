@@ -100,16 +100,16 @@ async function fixture(t) {
     set page(value) {
       page = value;
     },
-    async restart({ legacy = false, forceBeforeDeadline = false } = {}) {
+    async restart({ legacyPause, forceBeforeDeadline = false } = {}) {
       await engine.close();
-      if (legacy || forceBeforeDeadline) {
+      if (legacyPause || forceBeforeDeadline) {
         const state = await openRelayState({ dir, profile: "auth-fixture" });
-        if (legacy)
+        if (legacyPause)
           await state.commit([
             op("targets", {
               ...state.read().targets.target,
               state: "paused",
-              reason: "auth",
+              reason: legacyPause,
             }),
           ]);
         if (forceBeforeDeadline) {
@@ -129,6 +129,49 @@ async function fixture(t) {
   };
 }
 
+test("legacy invalid-coverage pause retries from the saved cursor and waits for valid request IDs", async (t) => {
+  const f = await fixture(t);
+  // Older workers saved this pause with no retry deadline for an unreadable reply.
+  await f.restart({ legacyPause: "invalid-coverage" });
+  const held = { id: "held", kind: "send-message" };
+  f.page = [f.baseline, held];
+  const reads = f.reads;
+  await f.engine.tick();
+  assert.equal(f.reads, reads + 1);
+  const target = () => f.engine.status().targets.find((r) => r.id === "target");
+  assert.equal(target().state, "paused");
+  assert.equal(target().reason, "invalid-coverage");
+  assert.equal(target().cursor, "baseline");
+  const deadline = target().nextPoll;
+  assert.ok(deadline > 1000);
+  f.page = [
+    f.baseline,
+    { ...held, requestId: "r1", text: "Restored" },
+    { id: "later", kind: "send-message", requestId: "r2", text: "Later" },
+  ];
+  f.time = deadline - 1;
+  await f.restart({ forceBeforeDeadline: true });
+  await f.engine.tick();
+  assert.equal(f.reads, reads + 1);
+  assert.equal(f.engine.status().receipts.filter((r) => r.kind === "codex").length, 0);
+  f.time = deadline;
+  await f.engine.tick();
+  await f.engine.tick();
+  assert.equal(target().state, "running");
+  assert.equal(target().cursor, "later");
+  const starts = f.fake.received.filter((r) => r.method === "turn/start");
+  assert.deepEqual(starts.map((r) => r.params.input[0].text.split("\n").at(-1)), ["Restored", "Later"]);
+});
+
+test("relinking rechecks a legacy invalid-coverage pause before starting the binding", async (t) => {
+  const f = await fixture(t);
+  await f.restart({ legacyPause: "invalid-coverage" });
+  await f.engine.stopBinding({ bindingId: f.engine.status().bindings[0].id });
+  f.page = [f.baseline, { id: "checkpoint", kind: "event" }];
+  const link = await f.engine.startBinding({ grokTarget: "target", codexThreadId: "linked" });
+  assert.equal(link.createdCursor, "checkpoint");
+});
+
 for (const status of [401, 403])
   for (const legacy of [false, true])
     test(
@@ -147,7 +190,7 @@ for (const status of [401, 403])
         assert.equal(target.nextPoll, 2000);
         f.time = 1999;
         let reads = f.reads;
-        await f.restart({ legacy, forceBeforeDeadline: true });
+        await f.restart({ legacyPause: legacy ? "auth" : null, forceBeforeDeadline: true });
         await f.engine.tick();
         assert.equal(f.reads, reads);
         for (let failure = 1; failure <= 6; failure++) {

@@ -28,10 +28,12 @@ export function createIntake({
   }
   async function poll(targetId, force = false) {
     let target = state.read().targets[targetId];
-    const retryAuth = target.reason === "auth";
+    // Older workers paused unreadable replies as invalid coverage. Revalidate
+    // from the saved cursor, respecting the retry deadline even on relink.
+    const retryable = target.reason === "auth" || target.reason === "invalid-coverage";
     if (
-      (target.state === "paused" && !retryAuth) ||
-      ((!force || retryAuth) && target.nextPoll > clock())
+      (target.state === "paused" && !retryable) ||
+      ((!force || retryable) && target.nextPoll > clock())
     )
       return;
     const readFailure = (reason, paused = false) => change("targets", {
@@ -75,10 +77,8 @@ export function createIntake({
     if (incoming.some((entry) => entry.unreadable === true))
       return readFailure("transcript-unreadable");
     if (incoming.some(entry => entry.kind === "send-message" &&
-      (typeof entry.requestId !== "string" || !entry.requestId))) {
-      await change("targets", { ...target, state: "paused", reason: "invalid-coverage" });
-      return;
-    }
+      (typeof entry.requestId !== "string" || !entry.requestId)))
+      return readFailure("invalid-coverage", true);
     const local = { ...state.read().records },
       changes = [];
     // Gather every nonce before classifying bot outputs, even if its user row comes later.
