@@ -187,7 +187,9 @@ export async function openRelayState({ dir, profile, limits: overrides = {}, bus
     budgets: {
       maxStateBytes: limits.stateBytes,
       maxEventBytes: 1024 * 1024,
-      maxRevisions: 20000,
+      // Compaction increments the lifetime revision, even on existing profiles.
+      // The byte and record limits bound storage independently of profile age.
+      maxRevisions: Number.MAX_SAFE_INTEGER,
       maxCommitMs: 5000,
     },
     reduce(state, event) {
@@ -201,29 +203,53 @@ export async function openRelayState({ dir, profile, limits: overrides = {}, bus
   const { createSqliteStateDriver } = await import(
     "@agent-bundle/runtime/state/sqlite"
   );
-  const driver = createSqliteStateDriver({ file: join(dir, "relay.sqlite") });
-  let store;
+  const file = join(dir, "relay.sqlite");
+  const driver = createSqliteStateDriver({ file });
+  let store, db, snapshot, current;
+  // Compaction retains an idempotency key for every event. Keep repeat read
+  // failures in one replaceable row per target, anchored to the exact saved
+  // checkpoint so an old timer cannot override recovery or a different pause.
+  function withRetries(state) {
+    if (!Object.values(state.targets).some((target) => target.failures)) return state;
+    const targets = { ...state.targets };
+    const rows = db.prepare("SELECT id, base, failures, nextPoll FROM relay_retries");
+    for (const { id, base, failures, nextPoll } of rows.iterate()) {
+      if (JSON.stringify(targets[id]) === base) {
+        const target = targetSchema.parse({ ...targets[id], failures, nextPoll });
+        targets[id] = Object.freeze(target);
+      }
+    }
+    return Object.freeze({ ...state, targets: Object.freeze(targets) });
+  }
   try {
     store = await driver.open(definition);
+    snapshot = await store.read();
+    const { DatabaseSync } = await import("node:sqlite");
+    db = new DatabaseSync(file);
+    db.exec(`CREATE TABLE IF NOT EXISTS relay_retries (
+      id TEXT PRIMARY KEY, base TEXT NOT NULL, failures INTEGER NOT NULL, nextPoll INTEGER NOT NULL
+    )`);
+    current = withRetries(snapshot.state);
     await protectRelayDirectory(dir, limits.diskBytes);
   } catch (error) {
+    db?.close();
     await driver.close();
     throw new Error(
       "Relay state/profile could not be opened: " + error.message,
       { cause: error },
     );
   }
-  let snapshot = await store.read(),
-    queue = Promise.resolve(),
+  let queue = Promise.resolve(),
     closed = false;
   if (snapshot.state.profile !== profile) {
+    db.close();
     await driver.close();
     throw relayProfileMismatchError();
   }
   return {
     dir,
     limits,
-    read: () => snapshot.state,
+    read: () => current,
     inspect: () => store.inspect(),
     commit(ops) {
       const run = queue.then(async () => {
@@ -231,10 +257,29 @@ export async function openRelayState({ dir, profile, limits: overrides = {}, bus
         operation.array().parse(ops);
         const changes = ops.filter(
           (op) =>
-            JSON.stringify(snapshot.state[op.section][op.key]) !==
+            JSON.stringify(current[op.section][op.key]) !==
             JSON.stringify(op.value),
         );
-        if (!changes.length) return snapshot.state;
+        if (!changes.length) return current;
+        if (changes.length === 1 && changes[0].section === "targets") {
+          const { key, value } = changes[0];
+          const previous = current.targets[key];
+          const { failures, nextPoll } = value;
+          if (
+            previous?.failures && previous.nextPoll &&
+            failures === previous.failures + 1 &&
+            JSON.stringify({ ...previous, failures, nextPoll }) === JSON.stringify(value)
+          ) {
+            await protectRelayDirectory(dir, limits.diskBytes);
+            db.prepare(`INSERT OR REPLACE INTO relay_retries (id, base, failures, nextPoll)
+                        VALUES (?, ?, ?, ?)`)
+              .run(key, JSON.stringify(snapshot.state.targets[key]), failures, nextPoll);
+            const targets = { ...current.targets, [key]: Object.freeze({ ...value }) };
+            current = Object.freeze({ ...current, targets: Object.freeze(targets) });
+            await protectRelayDirectory(dir, limits.diskBytes);
+            return current;
+          }
+        }
         for (const section of Object.keys(sections)) {
           const keys = new Set([
             ...Object.keys(snapshot.state[section]),
@@ -250,13 +295,14 @@ export async function openRelayState({ dir, profile, limits: overrides = {}, bus
           idempotencyKey: randomUUID(),
           expectedRevision: snapshot.revision,
         });
+        current = withRetries(snapshot.state);
         const journal = await store.inspect();
         if (journal.records >= 8 || journal.journalBytes > 8 * 1024 * 1024)
           snapshot = await store.compact({
             expectedRevision: snapshot.revision,
           });
         await protectRelayDirectory(dir, limits.diskBytes);
-        return snapshot.state;
+        return current;
       });
       queue = run.then(
         () => {},
@@ -268,6 +314,7 @@ export async function openRelayState({ dir, profile, limits: overrides = {}, bus
       await queue;
       if (!closed) {
         closed = true;
+        db.close();
         await driver.close();
       }
     },

@@ -179,6 +179,46 @@ test("state refuses symlink database, corruption and capacity without resetting"
   }
 });
 
+test("a compacted profile at the former revision limit can recover and accept another target", async () => {
+  const { openRelayState } = await load();
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = await mkdtemp(join(tmpdir(), "relay-state-"));
+  let s;
+  const open = () => openRelayState({ dir, profile: "test" });
+  const put = (value) => s.commit([{ section: "targets", key: value.id, value }]);
+  try {
+    s = await open();
+    for (let i = 1; i <= 7; i++) await put({ ...target, cursor: String(i) });
+    await put({
+      ...target, cursor: "old", state: "paused", reason: "invalid-coverage",
+      failures: 2184, nextPoll: 65402000,
+    });
+    assert.equal((await s.inspect()).records, 1);
+    await s.close();
+    // Move the compacted baseline forward without replaying 17,500 writes.
+    const db = new DatabaseSync(join(dir, "relay.sqlite"));
+    try {
+      db.exec(`
+        UPDATE agent_state_journal SET revision = 20001,
+          idempotency_key = replace(idempotency_key, 'compact:9', 'compact:20001');
+        UPDATE agent_state_head SET revision = 20001;
+      `);
+    } finally {
+      db.close();
+    }
+    s = await open();
+    await put({ ...target, cursor: "restored" });
+    await put({ ...target, id: "healthy" });
+    await s.close();
+    s = await open();
+    assert.equal(s.read().targets[target.id].cursor, "restored");
+    assert.deepEqual(s.read().targets.healthy, { ...target, id: "healthy" });
+  } finally {
+    await s?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("journal compaction stays bounded and unsupported versions fail closed", async () => {
   const { openRelayState } = await load();
   const dir = await mkdtemp(join(tmpdir(), "relay-state-"));

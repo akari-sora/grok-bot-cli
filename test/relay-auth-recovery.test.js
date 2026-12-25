@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "./helpers/win32-test.js";
 import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { openRelayEngine } from "../src/core/relay/engine.js";
 import { openRelayState } from "../src/core/relay/state.js";
 import { createIntake } from "../src/core/relay/intake.js";
@@ -170,6 +172,62 @@ test("relinking rechecks a legacy invalid-coverage pause before starting the bin
   f.page = [f.baseline, { id: "checkpoint", kind: "event" }];
   const link = await f.engine.startBinding({ grokTarget: "target", codexThreadId: "linked" });
   assert.equal(link.createdCursor, "checkpoint");
+});
+
+test("capped missing-ID retries keep their deadline without consuming profile revisions", async (t) => {
+  const f = await fixture(t);
+  const held = { id: "held", kind: "send-message", text: "Restored" };
+  f.page = [f.baseline, held];
+  const target = () => f.engine.status().targets.find((r) => r.id === "target");
+  let now = 1000;
+  for (const delay of [1000, 2000, 4000, 8000, 16000, 30000]) {
+    f.time = now;
+    await f.engine.tick();
+    now += delay;
+    assert.equal(target().nextPoll, now);
+  }
+  const db = new DatabaseSync(join(f.engine.stateDir, "relay.sqlite"), { readOnly: true });
+  try {
+    const head = db.prepare("SELECT revision FROM agent_state_head WHERE id = 1");
+    const before = head.get().revision;
+    const reads = f.reads;
+    for (let i = 1; i <= 10; i++) {
+      f.time = now;
+      await f.engine.tick();
+      now += 30000;
+      assert.equal(target().failures, 6 + i);
+      assert.equal(target().nextPoll, now);
+      assert.equal(target().cursor, "baseline");
+      f.time = now - 1;
+      await f.engine.tick();
+      assert.equal(f.reads, reads + i);
+    }
+    assert.equal(head.get().revision, before);
+    // Reopen a snapshot taken before shutdown, as after a worker crash.
+    const copy = await mkdtemp(join(f.engine.stateDir, "snapshot-"));
+    db.prepare("VACUUM INTO ?").run(join(copy, "relay.sqlite"));
+    const reopened = await openRelayState({ dir: copy, profile: "auth-fixture" });
+    try {
+      assert.deepEqual(reopened.read().targets.target, target());
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    db.close();
+  }
+  f.page = [f.baseline, { ...held, requestId: "restored" }];
+  const reads = f.reads;
+  await f.restart({ forceBeforeDeadline: true });
+  await f.engine.tick();
+  assert.equal(f.reads, reads);
+  await f.engine.startBinding({ grokTarget: "healthy", codexThreadId: "other" });
+  assert.equal(target().nextPoll, now);
+  f.time = now;
+  await f.engine.tick();
+  await f.engine.tick();
+  assert.equal(target().cursor, "held");
+  assert.equal(target().nextPoll, 0);
+  assert.equal(f.fake.received.filter((r) => r.method === "turn/start").length, 1);
 });
 
 for (const status of [401, 403])
