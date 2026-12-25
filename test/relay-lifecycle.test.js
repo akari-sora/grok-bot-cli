@@ -13,6 +13,48 @@ const deferred = () => {
   const promise = new Promise((r) => (resolve = r));
   return { promise, resolve };
 };
+
+test("twenty unavailable Codex threads cannot starve prepared work for another thread", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "relay-prepared-"));
+  let engine;
+  t.after(async () => {
+    await engine?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const { newRecord } = createRecordFactory({ env: {}, clock: () => 1000 });
+  const store = await openRelayState({ dir, profile: "prepared" });
+  const rows = Array.from({ length: 22 }, (_, i) => newRecord(
+    "codex", "record-" + String(i).padStart(2, "0"),
+    { threadId: i < 20 ? "offline-" + i : "ready", targetId: "target", expectedCwd: process.cwd(), busyPolicy: "reject" },
+    "message " + i,
+  ));
+  await store.commit(rows.map((r) => op("records", r)));
+  await store.close();
+  const sent = [];
+  let attempts = 0;
+  engine = await openRelayEngine({
+    stateDir: dir, profile: "prepared", gateway: {},
+    openSession: async () => ({ client: { closed: false, onClose() {}, close() {} } }),
+    openConversation: async (id) => {
+      attempts++;
+      if (id !== "ready") throw new Error("thread unavailable");
+      return {
+        close() {},
+        async send(text) { sent.push(text); return { delivery: "accepted" }; },
+      };
+    },
+  });
+  await engine.tick();
+  assert.equal(attempts, 20);
+  assert.deepEqual(sent, []);
+  await engine.tick();
+  assert.deepEqual(sent, ["message 20", "message 21"]);
+  assert.equal(engine.status().receipts.filter((r) => r.delivery === "prepared").length, 20);
+  await engine.tick();
+  assert.equal(sent.length, 2);
+  assert.ok(attempts > 21, "the unavailable threads are retried");
+});
+
 test("reconciliation visits the observable 21st record after 20 unresolved records", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "relay-reconcile-"));
   let engine;

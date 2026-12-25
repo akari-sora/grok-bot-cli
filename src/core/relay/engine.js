@@ -93,6 +93,7 @@ export async function openRelayEngine({
     openConversation,
   });
   const stoppedBindings = new Set();
+  const deferredThreads = new Set();
   const bindingControllers = new Map();
   function submissionSignal(record) {
     if (!record.bindingId) return controller.signal;
@@ -343,6 +344,21 @@ export async function openRelayEngine({
       }
     }
   }
+  async function submitPrepared() {
+    let attempts = 0;
+    for (const r of records(state.read())) {
+      if (r.submission !== "prepared" || !runnable(r)) continue;
+      if (r.kind === "codex" && deferredThreads.has(r.threadId)) continue;
+      if (attempts === 20) return;
+      attempts++;
+      const result = await submit(r.id);
+      // A failed prepare leaves the intent queued. Give other threads a turn
+      // before retrying it, without letting later messages on this thread pass it.
+      if (r.kind === "codex" && result.submission === "prepared")
+        deferredThreads.add(r.threadId);
+    }
+    deferredThreads.clear();
+  }
   async function tick() {
     lastError = null;
     try {
@@ -360,10 +376,7 @@ export async function openRelayEngine({
           );
         if (needed) await poll(target.id);
       }
-      for (const r of records(state.read())
-        .filter((r) => r.submission === "prepared" && runnable(r))
-        .slice(0, 20))
-        await submit(r.id);
+      await submitPrepared();
       await completions();
       for (const r of records(state.read())
         .filter(
