@@ -134,19 +134,24 @@ function readGroup(dir) {
   };
 }
 
-function readRawSettings(dir) {
-  const path = join(dir, SETTINGS_FILE);
-  if (!existsSync(path)) return {};
+function readObject(dir, file) {
   try {
-    const raw = readJson(path);
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  } catch {
-    return {};
+    const raw = readJson(join(dir, file));
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
   }
+  throw new StoreError(`Could not read ${file} as a JSON object. Check the file before updating it.`);
 }
 
 function readSettings(dir) {
-  const raw = readRawSettings(dir);
+  // Listing is best effort, but a write must never replace unreadable settings with defaults.
+  let raw;
+  try {
+    raw = readObject(dir, SETTINGS_FILE);
+  } catch {
+    raw = {};
+  }
   return {
     notifyOnAgentUpdates: typeof raw.notifyOnAgentUpdates === "boolean" ? raw.notifyOnAgentUpdates : true,
     hiddenFromSidebar: typeof raw.hiddenFromSidebar === "boolean" ? raw.hiddenFromSidebar : false,
@@ -202,31 +207,32 @@ function assertAvatar(kind, value, allowed) {
   return trimmed;
 }
 
-function writeProfile(dir, profile) {
-  writeJson(join(dir, PROFILE_FILE), {
-    name: profile.name.trim(),
-    description: (profile.description ?? "").trim(),
-    title: (profile.title ?? "").trim(),
-    avatarShape: assertAvatar("shape", profile.avatarShape, AVATAR_SHAPES),
-    avatarColor: assertAvatar("color", profile.avatarColor, AVATAR_COLORS),
-  });
+function writeProfile(dir, patch) {
+  const profile = readObject(dir, PROFILE_FILE);
+  for (const key of ["name", "description", "title"]) {
+    if (patch[key] !== undefined) profile[key] = String(patch[key]).trim();
+  }
+  if (patch.avatarShape !== undefined) profile.avatarShape = assertAvatar("shape", patch.avatarShape, AVATAR_SHAPES);
+  if (patch.avatarColor !== undefined) profile.avatarColor = assertAvatar("color", patch.avatarColor, AVATAR_COLORS);
+  writeJson(join(dir, PROFILE_FILE), profile);
 }
 
 function writeSettings(dir) {
   writeJson(join(dir, SETTINGS_FILE), { notifyOnAgentUpdates: true });
 }
 
-function mergeSettings(dir, patch) {
+function mergedSettings(dir, patch) {
   const update = {};
   if (patch.notifyOnAgentUpdates !== undefined) update.notifyOnAgentUpdates = Boolean(patch.notifyOnAgentUpdates);
   if (patch.hiddenFromSidebar !== undefined) update.hiddenFromSidebar = Boolean(patch.hiddenFromSidebar);
   if (Object.keys(update).length === 0) return;
-  writeJson(join(dir, SETTINGS_FILE), { ...readRawSettings(dir), ...update });
+  return { ...readObject(dir, SETTINGS_FILE), ...update };
 }
 
 function writeGroup(dir, memberIds) {
   writeJson(join(dir, GROUP_FILE), {
     version: GROUP_JSON_VERSION,
+    ...readObject(dir, GROUP_FILE),
     memberIds,
   });
 }
@@ -282,16 +288,9 @@ export function updateAgent(root, ref, patch = {}) {
     patch.title !== undefined ||
     patch.avatarShape !== undefined ||
     patch.avatarColor !== undefined;
-  if (hasProfile) {
-    writeProfile(rec.path, {
-      name: patch.name !== undefined ? String(patch.name) : rec.name,
-      description: patch.description !== undefined ? String(patch.description) : rec.description,
-      title: patch.title !== undefined ? String(patch.title) : rec.title,
-      avatarShape: patch.avatarShape !== undefined ? String(patch.avatarShape) : rec.avatarShape,
-      avatarColor: patch.avatarColor !== undefined ? String(patch.avatarColor) : rec.avatarColor,
-    });
-  }
-  mergeSettings(rec.path, patch);
+  const settings = mergedSettings(rec.path, patch);
+  if (hasProfile) writeProfile(rec.path, patch);
+  if (settings) writeJson(join(rec.path, SETTINGS_FILE), settings);
   return resolveRef(root, rec.id);
 }
 

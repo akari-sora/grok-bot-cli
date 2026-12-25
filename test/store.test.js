@@ -146,3 +146,44 @@ test("update settings merge preserves extra keys", async () => {
     assert.equal(raw.prLinkStyle, "short");
   });
 });
+
+test("editing a profile keeps fields owned by the app and untouched whitespace", async () => {
+  await withRoot((root) => {
+    const first = createAgent(root, { name: "First" });
+    const profilePath = join(first.path, "profile.json");
+    const read = (path) => JSON.parse(readFileSync(path, "utf8"));
+    const profile = { ...read(profilePath), appData: { flag: true }, description: "  keep spacing\n" };
+    writeFileSync(profilePath, JSON.stringify(profile));
+    updateAgent(root, first.id, { title: "New title" });
+    assert.deepEqual(read(profilePath), { ...profile, title: "New title" });
+  });
+});
+
+test("changing membership keeps group fields owned by the app", async () => {
+  await withRoot((root) => {
+    const first = createAgent(root, { name: "First" });
+    const second = createAgent(root, { name: "Second" });
+    const group = createGroup(root, { name: "Group", memberIds: [first.id] });
+    const groupPath = join(group.path, "group.json");
+    const read = (path) => JSON.parse(readFileSync(path, "utf8"));
+    const room = { ...read(groupPath), appData: ["keep"] };
+    writeFileSync(groupPath, JSON.stringify(room));
+    addGroupMember(root, group.id, second.id);
+    assert.deepEqual(read(groupPath), { ...room, memberIds: [first.id, second.id] });
+    deleteAgent(root, first.id);
+    assert.deepEqual(read(groupPath), { ...room, memberIds: [second.id] });
+  });
+});
+
+test("a settings edit refuses damaged data before writing any profile changes", async () => {
+  await withRoot((root) => {
+    const bot = createAgent(root, { name: "Keep" });
+    const path = join(bot.path, "settings.json");
+    for (const original of ['{"custom":', '[]', 'null']) {
+      writeFileSync(path, original);
+      assert.throws(() => updateAgent(root, bot.id, { name: "Changed", hiddenFromSidebar: true }), /settings\.json/);
+      assert.equal(readFileSync(path, "utf8"), original);
+      assert.equal(listRecords(root)[0].name, "Keep");
+    }
+  });
+});
