@@ -9,6 +9,7 @@ import { fakeAppServer } from "./helpers/codex-server.js";
 async function fixture(
   t,
   {
+    clock = () => 1000,
     active = false,
     finalStatus = "completed",
     finalText = "Codex answer",
@@ -82,7 +83,7 @@ async function fixture(
     profile: "fixture",
     env: { CODEX_HOME: fake.home },
     gateway,
-    clock: () => 1000,
+    clock,
   });
   t.after(async () => {
     await engine.close();
@@ -113,7 +114,7 @@ async function fixture(
         profile: "fixture",
         env: { CODEX_HOME: fake.home },
         gateway,
-        clock: () => 1000,
+        clock,
       });
     },
   };
@@ -197,6 +198,34 @@ test("historical messages without requestId do not block a new tracked request",
   assert.match(calls[0].params.input[0].text, /New answer/);
   assert.doesNotMatch(calls[0].params.input[0].text, /Historical output/);
 });
+
+for (const kind of ["send-message", "unknown"]) {
+  test(`unreadable ${kind} holds the checkpoint across restart and resumes once the body is back`, async (t) => {
+    let now = 1000;
+    const f = await fixture(t, { clock: () => now });
+    const starts = () => f.fake.received.filter((r) => r.method === "turn/start");
+    f.page.push({ id: "old", kind: "note", unreadable: true });
+    await f.engine.startBinding({ grokTarget: "target", codexThreadId: "thread" });
+    f.page.push({ id: "held", kind, unreadable: true }, { id: "later", kind: "event" });
+    await f.engine.tick();
+    const [held] = f.engine.status().targets;
+    assert.equal(held.state, "backoff");
+    assert.equal(held.cursor, "old");
+    assert.ok(held.nextPoll > now);
+    assert.equal(starts().length, 0);
+    await f.restart();
+    f.page[1] = { id: "held", kind: "send-message", requestId: "request", text: "Recovered" };
+    await f.engine.tick();
+    assert.equal(starts().length, 0);
+    now = held.nextPoll;
+    await f.engine.tick();
+    await f.engine.tick();
+    assert.equal(starts().length, 1);
+    assert.match(starts()[0].params.input[0].text, /Recovered/);
+    assert.equal(f.engine.status().targets[0].cursor, "later");
+    assert.equal(f.engine.status().targets[0].state, "running");
+  });
+}
 
 test("new messages without requestId pause intake without forwarding or advancing the checkpoint", async (t) => {
   const f = await fixture(t);

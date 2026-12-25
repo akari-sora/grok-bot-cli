@@ -32,6 +32,13 @@ export function createIntake({
       ((!force || retryAuth) && target.nextPoll > clock())
     )
       return;
+    const readFailure = (reason, paused = false) => change("targets", {
+      ...target,
+      state: paused ? "paused" : "backoff",
+      reason,
+      failures: target.failures + 1,
+      nextPoll: clock() + Math.min(30000, 1000 * 2 ** Math.min(target.failures, 5)),
+    });
     let page;
     try {
       page = pageEntries(await gateway.tail(targetId));
@@ -39,19 +46,7 @@ export function createIntake({
       const coverage =
           error.name === "ZodError" || /coverage/.test(error.message),
         auth = [401, 403].includes(error.status);
-      await change("targets", {
-        ...target,
-        state: coverage ? "paused" : "backoff",
-        reason: coverage
-          ? "invalid-coverage"
-          : auth
-            ? "auth"
-            : "gateway-disconnected",
-        failures: target.failures + 1,
-        nextPoll:
-          clock() + Math.min(30000, 1000 * 2 ** Math.min(target.failures, 5)),
-      });
-      return;
+      return readFailure(coverage ? "invalid-coverage" : auth ? "auth" : "gateway-disconnected", coverage);
     }
     const current = page.length ? sourceEntryId(page.at(-1)) : null;
     const index =
@@ -71,6 +66,10 @@ export function createIntake({
       return;
     }
     const incoming = page.slice(index + 1);
+    // Missing store bodies can hide both the reply and its correlating user nonce.
+    // Retry the whole batch before classifying replies or committing a new cursor.
+    if (incoming.some((entry) => entry.unreadable === true))
+      return readFailure("transcript-unreadable");
     if (incoming.some(entry => entry.kind === "send-message" &&
       (typeof entry.requestId !== "string" || !entry.requestId))) {
       await change("targets", { ...target, state: "paused", reason: "invalid-coverage" });
